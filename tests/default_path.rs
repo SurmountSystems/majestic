@@ -11,11 +11,17 @@ fn fixture_path() -> PathBuf {
 }
 
 fn operator_archive() -> PathBuf {
-    PathBuf::from("/home/hunter/memex/archive.majestic")
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set"))
+        .join("memex")
+        .join("archive.majestic")
 }
 
 fn memex_dir(home: &Path) -> PathBuf {
     home.join("memex")
+}
+
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn operator_archive_fingerprint() -> Option<(std::time::SystemTime, u64)> {
@@ -110,7 +116,7 @@ fn list_memex_archives_finds_archive_and_majestic_suffixes() {
     assert!(
         listed
             .iter()
-            .all(|path| !path.starts_with(Path::new("/home/hunter/memex"))),
+            .all(|path| !path.starts_with(operator_memex())),
         "list must not walk the operator memex directory"
     );
     let _ = fs::remove_dir_all(&home);
@@ -231,10 +237,10 @@ fn scoped_archive_path_grok_business_uses_majestic_suffix() {
 fn scoped_archive_path_keeps_service_slashes() {
     let home = std::env::temp_dir().join("majestic-fake-home-slashes");
     let memex = memex_dir(&home);
-    let got = scoped_archive_path(&memex, "social/x", "cryptoquick").expect("scope");
+    let got = scoped_archive_path(&memex, "social/x", "synthuser").expect("scope");
     assert_eq!(
         got,
-        memex.join("social").join("x").join("cryptoquick.majestic")
+        memex.join("social").join("x").join("synthuser.majestic")
     );
 }
 
@@ -348,9 +354,8 @@ fn ingest_creates_service_account_parent_dirs() {
     let _ = fs::remove_dir_all(&home);
     fs::create_dir_all(&home).expect("fake home");
     let archive = scoped_archive_path(&memex_dir(&home), "agents/grok", "personal").expect("scope");
-    let operator_memex = Path::new("/home/hunter/memex");
     assert!(
-        !archive.starts_with(operator_memex),
+        !archive.starts_with(operator_memex()),
         "tests must not ingest into the operator memex directory"
     );
     let operator_before = operator_archive_fingerprint();
@@ -376,7 +381,7 @@ fn ingest_creates_service_account_parent_dirs() {
         None => {
             assert!(
                 !operator_archive().exists(),
-                "ingest must not write /home/hunter/memex/archive.majestic"
+                "ingest must not write ~/memex/archive.majestic"
             );
         }
     }
@@ -461,9 +466,8 @@ fn infer_account_override_wins() {
             .join("grok")
             .join("personal.majestic")
     );
-    let operator_memex = Path::new("/home/hunter/memex");
     assert!(
-        !archive.starts_with(operator_memex),
+        !archive.starts_with(operator_memex()),
         "tests must not ingest into the operator memex directory"
     );
     let operator_before = operator_archive_fingerprint();
@@ -482,7 +486,7 @@ fn infer_account_override_wins() {
         None => {
             assert!(
                 !operator_archive().exists(),
-                "ingest must not write /home/hunter/memex/archive.majestic"
+                "ingest must not write ~/memex/archive.majestic"
             );
         }
     }

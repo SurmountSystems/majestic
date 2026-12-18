@@ -239,8 +239,11 @@ fn bao_tree_not_sha2() {
         "bao-tree must be a direct crates.io dependency"
     );
     assert!(
-        cargo.contains("0.16"),
-        "bao-tree 0.16 must be pinned in Cargo.toml"
+        cargo.lines().any(|line| {
+            let line = line.trim();
+            line.starts_with("bao-tree") && line.contains(r#"version = "0.17""#)
+        }),
+        "bao-tree 0.17 must be pinned in Cargo.toml"
     );
     for line in cargo.lines() {
         let trimmed = line.trim();

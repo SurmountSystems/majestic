@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
@@ -8,8 +8,8 @@ use majestic::{WireFormat, encode_rpc, parse_rpc_value};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-fn operator_memex() -> &'static Path {
-    Path::new("/home/hunter/memex")
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn fake_home() -> PathBuf {

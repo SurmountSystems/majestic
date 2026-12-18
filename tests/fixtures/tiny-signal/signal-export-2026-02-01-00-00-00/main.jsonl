@@ -1,0 +1,16 @@
+{"version":"1","backupTimeMs":"1769904000000","currentAppVersion":"Desktop 8.1.0"}
+{"account":{"username":"synthuser.42","givenName":"Synth","familyName":"User"}}
+{"recipient":{"id":"6","contact":{"e164":"15550001111","nickname":{"given":"Bob"},"profileGivenName":"Robert"}}}
+{"recipient":{"id":"7","contact":{"aci":"AAAA1111","profileGivenName":"Alice","profileFamilyName":"Example"}}}
+{"recipient":{"id":"8","group":{"snapshot":{"title":{"title":"Synth Group"}}}}}
+{"recipient":{"id":"9","self":{}}}
+{"chat":{"id":"20","recipientId":"7"}}
+{"chat":{"id":"21","recipientId":"8"}}
+{"chat":{"id":"22","recipientId":"9"}}
+{"chatItem":{"chatId":"21","authorId":"9","dateSent":"1783800000123","outgoing":{"sendStatus":[{"recipientId":"7","timestamp":"1783800001456","delivered":{}}]},"standardMessage":{"text":{"body":"draft the HyperDrive gizmo notes\n\nsynthetic second paragraph about gizmos"}}}}
+{"chatItem":{"chatId":"20","authorId":"7","dateSent":"1700000000000","incoming":{"dateReceived":"1700000001000"},"standardMessage":{"text":{"body":"here is the lizard photo"},"attachments":[{"pointer":{"contentType":"image/png","fileName":"lizard.png"}}],"reactions":[{"emoji":"🔥","authorId":"9","sentTimestamp":"1700000002000"}]}}}
+{"chatItem":{"chatId":"21","authorId":"6","dateSent":"1700000100000","incoming":{},"poll":{"question":"Which catfooding day?","options":[{"option":"Monday"},{"option":"Friday","votes":[{"voterId":"7","voteCount":1}]}]}}}
+{"chatItem":{"chatId":"21","authorId":"9","dateSent":"1700000200000","directionless":{},"updateMessage":{"groupChange":{"updates":[]}}}}
+{"chatItem":{"chatId":"22","authorId":"9","dateSent":"1700000300000","outgoing":{},"standardMessage":{"text":{"body":"note to self: buy kibble"}}}}
+{"chatItem":{"chatId":"21","authorId":"7","dateSent":"1783900000000","incoming":{},"standardMessage":{"text":{"body":"a new message after export one"}}}}
+{"chatItem":{"chatId":"21","authorId":"9","dateSent":"1700000400000","outgoing":{},"standardMessage":{"text":{"body":"care sheets attached"},"attachments":[{"pointer":{"contentType":"text/plain","fileName":"gecko-care.txt","locatorInfo":{"size":65,"plaintextHash":"J7c8snPcZs5xScPVpiz71vVpzNqXM4MqF508l6iIuFo="}}},{"pointer":{"contentType":"application/pdf","fileName":"terrarium.pdf","locatorInfo":{"size":622,"plaintextHash":"NOeIc1ZTJfLd5XCHJzZMfURd0aXWGKmmKCpALwIafkY="}}}]}}}

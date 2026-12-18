@@ -27,8 +27,8 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn operator_memex() -> &'static Path {
-    Path::new("/home/hunter/memex")
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn process_user() -> String {
@@ -597,7 +597,7 @@ fn home_scan_finds_telegram_and_skips_git() {
     );
     assert!(
         !archive.starts_with(operator_memex()),
-        "home scan must not write /home/hunter/memex"
+        "home scan must not write ~/memex"
     );
 
     let listed = list_memex_archives(&home.join("memex")).expect("list scanned archives");

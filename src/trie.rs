@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use aho_corasick::AhoCorasick;
+
 use fst::MapBuilder;
 use grep_matcher::Matcher;
 use grep_pcre2::{RegexMatcher as Pcre2Matcher, RegexMatcherBuilder};
@@ -42,10 +44,11 @@ const POSTING_DIR_ENTRY_LEN: usize = 16;
 const SNIPPET_RADIUS: usize = 56;
 /// Snippet groups printed. `0` means no print cap.
 ///
-/// 100 is a print default, not a measured quota. It is meant to stop a
-/// terminal flood (a live search printed 250830 duplicate lines on
-/// 2026-08-28). Override with `-m` / `--max-count` or `search.max_count`.
-pub const DEFAULT_SEARCH_MAX_COUNT: usize = 100;
+/// 25 is a print default, not a measured quota: about one terminal screen of
+/// results. It also stops a terminal flood (a live search printed 250830
+/// duplicate lines on 2026-08-28). Override with `-n` / `--limit` (alias `-m`)
+/// or `search.max_count`.
+pub const DEFAULT_SEARCH_MAX_COUNT: usize = 25;
 /// Line-count floor from that 250830-hit flood. Default print must stay
 /// below this. Not a product quota.
 #[cfg(test)]
@@ -64,7 +67,7 @@ const SEARCH_PRINT_FLOOD_LINES: usize = 250_000;
 /// Display and RPC then group those unique hits by [`Self::span_text`]. The
 /// same packed body in two conversation ids (or two archives) is one snippet
 /// and two occurrence rows. It is not two copies of the paragraph.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SearchHit {
     pub conversation_id: Option<String>,
     pub field: &'static str,
@@ -73,6 +76,13 @@ pub struct SearchHit {
     pub span_off: u64,
     /// Entire packed span body. Unique identity, not the snippet window.
     pub span_text: String,
+    /// Conversation title (chat name, note title, thread title) when stored.
+    pub title: Option<String>,
+    /// Local display time (`YYYY-MM-DD HH:MM`) of the message, else of the
+    /// conversation. Read from stored timestamps; never invented.
+    pub date: Option<String>,
+    /// Message sender when stored (chat exports).
+    pub sender: Option<String>,
 }
 
 /// One place a grouped snippet appeared.
@@ -85,6 +95,12 @@ pub struct SearchOccurrence {
     pub archive: Option<PathBuf>,
     pub conversation_id: Option<String>,
     pub field: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
 }
 
 impl fmt::Display for SearchOccurrence {
@@ -272,7 +288,7 @@ impl SearchStatusSink {
 fn emit_status(sink: Option<&SearchStatusSink>, event: SearchStatus) {
     match &event {
         SearchStatus::Starting { archives } => {
-            tracing::info!(archives, "searching {archives} archives");
+            tracing::debug!(archives, "searching {archives} archives");
         }
         SearchStatus::Archive {
             completed,
@@ -280,7 +296,7 @@ fn emit_status(sink: Option<&SearchStatusSink>, event: SearchStatus) {
             archive,
             unique_hits,
         } => {
-            tracing::info!(
+            tracing::debug!(
                 unique = unique_hits,
                 "searching {completed}/{total} {}",
                 archive.display()
@@ -413,7 +429,7 @@ pub fn search_with(
     pattern: &str,
     flags: SearchFlags,
 ) -> Result<Vec<SearchHit>, Error> {
-    search_compiled(archive, &CompiledQuery::pcre2(pattern, flags))
+    search_compiled(archive, &CompiledQuery::pcre2(pattern, flags), None)
 }
 
 /// Compile a human or `/regex/flags` query, then search the mmap text.
@@ -422,12 +438,206 @@ pub fn search_query(
     pattern: &str,
     flags: SearchFlags,
 ) -> Result<Vec<SearchHit>, Error> {
-    search_compiled(archive, &compile_query(pattern, flags)?)
+    search_compiled(archive, &compile_query(pattern, flags)?, Some(pattern))
 }
 
-fn search_compiled(archive: &Archive, query: &CompiledQuery) -> Result<Vec<SearchHit>, Error> {
-    let matcher = compile_matcher(query)?;
+fn search_compiled(
+    archive: &Archive,
+    query: &CompiledQuery,
+    raw_pattern: Option<&str>,
+) -> Result<Vec<SearchHit>, Error> {
+    let matcher = SpanMatcher::new(query, raw_pattern, None)?;
     Ok(search_blob(archive, &matcher)?.hits)
+}
+
+/// PCRE2 matcher plus an optional literal prefilter.
+///
+/// Human and `-F` queries are literals, so a span can only match if it
+/// contains one of the terms. aho-corasick finds that with SIMD (Teddy for a
+/// few needles, memchr's memmem for one) far faster than a PCRE2 call per
+/// span; only spans that pass go to PCRE2, so hits are unchanged.
+#[derive(Clone)]
+struct SpanMatcher {
+    pcre: Pcre2Matcher,
+    prefilter: Option<AhoCorasick>,
+}
+
+impl SpanMatcher {
+    fn new(
+        query: &CompiledQuery,
+        raw_pattern: Option<&str>,
+        mode: Option<PrefilterMode>,
+    ) -> Result<Self, Error> {
+        let pcre = compile_matcher(query)?;
+        let mode = mode.unwrap_or_else(env_prefilter_mode);
+        let prefilter = match mode {
+            PrefilterMode::Off => None,
+            PrefilterMode::Auto | PrefilterMode::Force => extract_needles(query, raw_pattern)
+                .filter(|needles| {
+                    let used = mode == PrefilterMode::Force || prefilter_pays_off(needles);
+                    tracing::debug!(
+                        source = ?needles.source,
+                        literals = needles.literals.len(),
+                        shortest = needles.shortest(),
+                        terms = needles.terms,
+                        used,
+                        "prefilter needles"
+                    );
+                    used
+                })
+                .and_then(|needles| needles.build()),
+        };
+        Ok(Self { pcre, prefilter })
+    }
+
+    /// False only when no match is possible in `bytes`.
+    fn may_match(&self, bytes: &[u8]) -> bool {
+        self.prefilter
+            .as_ref()
+            .is_none_or(|prefilter| prefilter.is_match(bytes))
+    }
+}
+
+/// `MAJESTIC_PREFILTER`: `0` off, `1`/`force` whenever literals can be
+/// extracted, unset or `auto` by [`prefilter_pays_off`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefilterMode {
+    Off,
+    Auto,
+    Force,
+}
+
+fn env_prefilter_mode() -> PrefilterMode {
+    match std::env::var("MAJESTIC_PREFILTER")
+        .as_deref()
+        .map(str::trim)
+    {
+        Ok("0" | "off") => PrefilterMode::Off,
+        Ok("1" | "on" | "force") => PrefilterMode::Force,
+        _ => PrefilterMode::Auto,
+    }
+}
+
+/// Where prefilter needles came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NeedleSource {
+    /// Every human or `-F` term (each match contains one of them).
+    Terms,
+    /// Literal prefixes of a `/regex/` (each match starts with one).
+    RegexPrefixes,
+}
+
+/// Literal needles: a span that contains none of them cannot match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Needles {
+    source: NeedleSource,
+    literals: Vec<Vec<u8>>,
+    /// Number of query terms (human/`-F`) before case-fold extras.
+    terms: usize,
+    ascii_fold: bool,
+}
+
+impl Needles {
+    fn shortest(&self) -> usize {
+        self.literals.iter().map(Vec::len).min().unwrap_or(0)
+    }
+
+    fn build(self) -> Option<AhoCorasick> {
+        AhoCorasick::builder()
+            .ascii_case_insensitive(self.ascii_fold)
+            .build(&self.literals)
+            .ok()
+    }
+}
+
+/// Whether the SIMD literal pass is worth it for these needles.
+///
+/// Rule, from the benchmark over 38 query shapes x 5 scopes x 5 rounds on the
+/// real archives (hit counts identical on and off in every case):
+/// - human / `-F` terms, two or more: on. Skipping spans before the lookahead
+///   AND cut scan time 20-40% (bitcoin mining, rust async tokio runtime,
+///   a OR b OR c).
+/// - human / `-F` terms, one term or phrase, case-sensitive: on. The scan is
+///   1.3-6x faster on rare terms ("Synth Lizard Club" 516 to 130 ms) and a
+///   wash on common ones ("the": 22.9 s to 21.3 s).
+/// - one term or phrase, case-insensitive: off. The fold extras (KELVIN SIGN,
+///   LONG S) turn one needle into three and PCRE2's JIT start-char search
+///   already wins (scan 2.7-5x slower with the prefilter on).
+/// - `/regex/`: off. Literal prefixes gave 0.9-1.7x scan time (never a win).
+///   They stay behind `MAJESTIC_PREFILTER=force` for the equivalence tests.
+fn prefilter_pays_off(needles: &Needles) -> bool {
+    needles.source == NeedleSource::Terms && (needles.terms >= 2 || !needles.ascii_fold)
+}
+
+fn extract_needles(query: &CompiledQuery, raw_pattern: Option<&str>) -> Option<Needles> {
+    match query.kind {
+        crate::query::QueryKind::Regex => regex_prefixes(query),
+        _ => term_needles(raw_pattern?, query.flags),
+    }
+}
+
+fn term_needles(raw_pattern: &str, flags: SearchFlags) -> Option<Needles> {
+    let terms = crate::query::literal_terms(raw_pattern, flags)?;
+    if terms.iter().any(String::is_empty) {
+        return None;
+    }
+    let count = terms.len();
+    let mut literals: Vec<Vec<u8>> = terms.into_iter().map(String::into_bytes).collect();
+    if flags.ignore_case {
+        // ASCII folding is exact for ASCII needles except two Unicode letters
+        // PCRE2 caseless (UTF + UCP) also folds to ASCII: KELVIN SIGN (k) and
+        // LATIN SMALL LETTER LONG S (s). A span with either always goes to
+        // PCRE2. Non-ASCII needles fold in ways ASCII folding cannot see.
+        if !literals.iter().all(|needle| needle.is_ascii()) {
+            return None;
+        }
+        literals.push("\u{212A}".as_bytes().to_vec());
+        literals.push("\u{017F}".as_bytes().to_vec());
+    }
+    Some(Needles {
+        source: NeedleSource::Terms,
+        literals,
+        terms: count,
+        ascii_fold: flags.ignore_case,
+    })
+}
+
+/// Literal prefixes of a `/regex/` via regex-syntax's extractor.
+///
+/// Every match must start with one of them. Case-insensitive patterns are
+/// parsed case-insensitively, so the extractor spells out every case
+/// variant (Unicode simple folding, KELVIN SIGN included). Anything
+/// regex-syntax cannot parse (lookbehind, backreferences, atomic groups,
+/// `\\Q..\\E`) or a pattern that can match without a literal start gets no
+/// prefilter.
+fn regex_prefixes(query: &CompiledQuery) -> Option<Needles> {
+    use regex_syntax::hir::literal::{ExtractKind, Extractor};
+    let hir = regex_syntax::ParserBuilder::new()
+        .case_insensitive(query.flags.ignore_case)
+        .multi_line(query.multi_line)
+        .dot_matches_new_line(query.dotall)
+        .ignore_whitespace(query.extended)
+        .unicode(true)
+        .utf8(true)
+        .build()
+        .parse(&query.pattern)
+        .ok()?;
+    let mut seq = Extractor::new().kind(ExtractKind::Prefix).extract(&hir);
+    seq.optimize_for_prefix_by_preference();
+    let literals: Vec<Vec<u8>> = seq
+        .literals()?
+        .iter()
+        .map(|literal| literal.as_bytes().to_vec())
+        .collect();
+    if literals.is_empty() || literals.iter().any(Vec::is_empty) {
+        return None;
+    }
+    Some(Needles {
+        source: NeedleSource::RegexPrefixes,
+        terms: literals.len(),
+        literals,
+        ascii_fold: false,
+    })
 }
 
 /// Open `path`, search, print unique hits grouped by packed body.
@@ -518,10 +728,12 @@ pub fn search_all_archives_with(
     pattern: &str,
     flags: SearchFlags,
 ) -> Result<Vec<(PathBuf, Vec<SearchHit>)>, Error> {
-    Ok(search_listed_archives(memex_dir, pattern, flags, None)?
-        .into_iter()
-        .map(|(path, found)| (path, found.hits))
-        .collect())
+    Ok(
+        search_listed_archives(memex_dir, pattern, flags, None, None)?
+            .into_iter()
+            .map(|(path, found)| (path, found.hits))
+            .collect(),
+    )
 }
 
 /// Systemwide default search: every mmap archive under `memex_dir`.
@@ -569,7 +781,7 @@ pub fn search_default_exec_with_status(
     status: Option<&SearchStatusSink>,
 ) -> Result<Vec<SearchGroup>, Error> {
     Ok(
-        search_listed_archives(memex_dir, pattern, exec.flags, status)?
+        search_listed_archives(memex_dir, pattern, exec.flags, status, None)?
             .into_iter()
             .map(|(path, found)| SearchGroup {
                 path,
@@ -589,9 +801,33 @@ pub fn search_all_archives_with_status(
     status: &SearchStatusSink,
 ) -> Result<Vec<(PathBuf, Vec<SearchHit>)>, Error> {
     Ok(
-        search_listed_archives(memex_dir, pattern, flags, Some(status))?
+        search_listed_archives(memex_dir, pattern, flags, Some(status), None)?
             .into_iter()
             .map(|(path, found)| (path, found.hits))
+            .collect(),
+    )
+}
+
+/// Search an explicit list of archive paths (for example one `--source` folder).
+///
+/// Same compile, mapping, and uniqueness rules as the systemwide search.
+/// `memex_dir` only shortens status labels. An empty list is
+/// [`Error::NoArchives`].
+pub fn search_paths_exec(
+    memex_dir: &Path,
+    paths: Vec<PathBuf>,
+    pattern: &str,
+    exec: SearchExec,
+) -> Result<Vec<SearchGroup>, Error> {
+    Ok(
+        search_path_list(memex_dir, paths, pattern, exec.flags, None, None, None)?
+            .into_iter()
+            .map(|(path, found)| SearchGroup {
+                path,
+                origin: SearchOrigin::Archive,
+                hits: found.hits,
+                duplicate_omitted: found.duplicate_omitted,
+            })
             .collect(),
     )
 }
@@ -601,42 +837,152 @@ fn search_listed_archives(
     pattern: &str,
     flags: SearchFlags,
     status: Option<&SearchStatusSink>,
+    threads: Option<usize>,
+) -> Result<Vec<(PathBuf, UniqueHits)>, Error> {
+    search_listed_archives_tuned(memex_dir, pattern, flags, status, threads, None)
+}
+
+fn search_listed_archives_tuned(
+    memex_dir: &Path,
+    pattern: &str,
+    flags: SearchFlags,
+    status: Option<&SearchStatusSink>,
+    threads: Option<usize>,
+    prefilter: Option<PrefilterMode>,
 ) -> Result<Vec<(PathBuf, UniqueHits)>, Error> {
     let paths = crate::list_memex_archives(memex_dir)?;
+    search_path_list(memex_dir, paths, pattern, flags, status, threads, prefilter)
+}
+
+/// Search every archive under `memex_dir` with exactly `threads` workers
+/// (1 is a fully serial search). Results are identical for any thread count:
+/// archives are sorted by path and hits keep span order.
+pub fn search_all_archives_with_threads(
+    memex_dir: &Path,
+    pattern: &str,
+    flags: SearchFlags,
+    threads: usize,
+) -> Result<Vec<SearchGroup>, Error> {
+    search_listed_archives(memex_dir, pattern, flags, None, Some(threads.max(1))).map(|groups| {
+        groups
+            .into_iter()
+            .map(|(path, found)| SearchGroup {
+                path,
+                origin: SearchOrigin::Archive,
+                hits: found.hits,
+                duplicate_omitted: found.duplicate_omitted,
+            })
+            .collect()
+    })
+}
+
+/// Like [`search_all_archives_with_threads`] with the SIMD literal
+/// prefilter forced on (whenever literals can be extracted) or off, so tests
+/// can prove it never changes results.
+pub fn search_all_archives_tuned(
+    memex_dir: &Path,
+    pattern: &str,
+    flags: SearchFlags,
+    threads: usize,
+    prefilter: bool,
+) -> Result<Vec<SearchGroup>, Error> {
+    Ok(search_listed_archives_tuned(
+        memex_dir,
+        pattern,
+        flags,
+        None,
+        Some(threads.max(1)),
+        Some(if prefilter {
+            PrefilterMode::Force
+        } else {
+            PrefilterMode::Off
+        }),
+    )?
+    .into_iter()
+    .map(|(path, found)| SearchGroup {
+        path,
+        origin: SearchOrigin::Archive,
+        hits: found.hits,
+        duplicate_omitted: found.duplicate_omitted,
+    })
+    .collect())
+}
+
+fn search_path_list(
+    memex_dir: &Path,
+    paths: Vec<PathBuf>,
+    pattern: &str,
+    flags: SearchFlags,
+    status: Option<&SearchStatusSink>,
+    threads: Option<usize>,
+    prefilter: Option<PrefilterMode>,
+) -> Result<Vec<(PathBuf, UniqueHits)>, Error> {
     if paths.is_empty() {
         return Err(Error::NoArchives(memex_dir.to_path_buf()));
     }
     // Compile once so a bad pattern fails before any archive is mapped.
     let query = compile_query(pattern, flags)?;
-    let matcher = compile_matcher(&query)?;
-    let mut opened = Vec::with_capacity(paths.len());
-    for path in paths {
-        match Archive::open(&path) {
-            Ok(archive) => opened.push((path, archive)),
-            Err(error) => {
-                crate::logging::log_unreadable_archive(&path, &error);
-            }
-        }
-    }
-    emit_status(
-        status,
-        SearchStatus::Starting {
-            archives: opened.len(),
-        },
-    );
-    let mut groups = search_opened_archives(memex_dir, &opened, &matcher, status);
-    groups.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(groups)
+    let matcher = SpanMatcher::new(&query, Some(pattern), prefilter)?;
+    let workers = threads
+        .or_else(env_search_threads)
+        .unwrap_or_else(|| search_worker_count(paths.len()))
+        .max(1);
+    // One pool for opening, archive jobs and span chunks, so a thread count
+    // of 1 is a truly serial search (the parallel/serial test relies on it).
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .build()
+        .map_err(|error| Error::Io(io::Error::other(error.to_string())))?;
+    pool.install(|| {
+        let open_started = std::time::Instant::now();
+        // Opening is mostly page faults on headers (3.3 s for 1,028 cold
+        // archives when done one by one), so it runs in parallel too.
+        // `collect` keeps path order.
+        let opened: Vec<(PathBuf, Archive)> = paths
+            .into_par_iter()
+            .filter_map(|path| match Archive::open_for_search(&path) {
+                Ok(archive) => Some((path, archive)),
+                Err(error) => {
+                    crate::logging::log_unreadable_archive(&path, &error);
+                    None
+                }
+            })
+            .collect();
+        tracing::debug!(
+            archives = opened.len(),
+            workers,
+            open_ms = open_started.elapsed().as_secs_f64() * 1000.0,
+            "opened archives"
+        );
+        emit_status(
+            status,
+            SearchStatus::Starting {
+                archives: opened.len(),
+            },
+        );
+        let mut groups = search_opened_archives(memex_dir, &opened, &matcher, status);
+        groups.sort_by(|left, right| left.0.cmp(&right.0));
+        Ok(groups)
+    })
+}
+
+/// `MAJESTIC_SEARCH_THREADS=N` pins the search worker count (profiling).
+fn env_search_threads() -> Option<usize> {
+    std::env::var("MAJESTIC_SEARCH_THREADS")
+        .ok()?
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .filter(|threads| *threads > 0)
 }
 
 fn search_opened_archives(
     memex_dir: &Path,
     opened: &[(PathBuf, Archive)],
-    matcher: &Pcre2Matcher,
+    matcher: &SpanMatcher,
     status: Option<&SearchStatusSink>,
 ) -> Vec<(PathBuf, UniqueHits)> {
     let total = opened.len();
-    let workers = search_worker_count(total);
     let completed = AtomicUsize::new(0);
     let unique_hits = AtomicUsize::new(0);
     let search_one = |item: &(PathBuf, Archive)| {
@@ -676,13 +1022,8 @@ fn search_opened_archives(
             }
         }
     };
-    if workers <= 1 || total <= 1 {
-        return opened.iter().filter_map(search_one).collect();
-    }
-    match rayon::ThreadPoolBuilder::new().num_threads(workers).build() {
-        Ok(pool) => pool.install(|| opened.par_iter().filter_map(search_one).collect()),
-        Err(_) => opened.iter().filter_map(search_one).collect(),
-    }
+    // Runs in the caller's pool (see `search_path_list`); `collect` keeps order.
+    opened.par_iter().filter_map(search_one).collect()
 }
 
 fn status_label(memex_dir: &Path, path: &Path) -> PathBuf {
@@ -708,9 +1049,9 @@ fn search_one_archive_pattern(
     status: Option<&SearchStatusSink>,
 ) -> Result<UniqueHits, Error> {
     let query = compile_query(pattern, flags)?;
-    let matcher = compile_matcher(&query)?;
+    let matcher = SpanMatcher::new(&query, Some(pattern), None)?;
     emit_status(status, SearchStatus::Starting { archives: 1 });
-    let archive = Archive::open(path)?;
+    let archive = Archive::open_for_search(path)?;
     let found = search_blob(&archive, &matcher)?;
     emit_status(
         status,
@@ -724,9 +1065,60 @@ fn search_one_archive_pattern(
     Ok(found)
 }
 
-fn search_blob(archive: &Archive, matcher: &Pcre2Matcher) -> Result<UniqueHits, Error> {
+/// Spans per rayon task when one archive is scanned in parallel.
+const SPAN_CHUNK: usize = 16_384;
+
+fn search_blob(archive: &Archive, matcher: &SpanMatcher) -> Result<UniqueHits, Error> {
+    let started = std::time::Instant::now();
     let text = archive.text()?;
     let spans = load_spans(archive)?;
+    let loaded = started.elapsed();
+    // One archive is split into span chunks so a single big archive (the 8 GB
+    // Grok export) uses every core, not one. Chunk results are joined in
+    // span order, so hits are identical to a serial scan.
+    let parts: Vec<Result<(Vec<TextMatch>, usize), Error>> = if spans.len() > SPAN_CHUNK {
+        spans
+            .par_chunks(SPAN_CHUNK)
+            .enumerate()
+            .map(|(chunk, spans)| scan_spans(text, spans, chunk * SPAN_CHUNK, matcher))
+            .collect()
+    } else {
+        vec![scan_spans(text, &spans, 0, matcher)]
+    };
+    let mut raw_hits = Vec::new();
+    let mut match_count = 0usize;
+    for part in parts {
+        let (hits, count) = part?;
+        raw_hits.extend(hits);
+        match_count = match_count.saturating_add(count);
+    }
+    raw_hits.sort_by_key(|hit| (hit.span_index, hit.byte_off));
+    let scanned = started.elapsed();
+    let hits = materialize(archive, &raw_hits)?;
+    let mut found = unique_hits(hits);
+    found.duplicate_omitted = match_count.saturating_sub(found.hits.len());
+    tracing::debug!(
+        archive = %archive.path().display(),
+        spans = spans.len(),
+        text_bytes = text.len(),
+        load_ms = loaded.as_secs_f64() * 1000.0,
+        scan_ms = (scanned - loaded).as_secs_f64() * 1000.0,
+        materialize_ms = (started.elapsed() - scanned).as_secs_f64() * 1000.0,
+        "search timing"
+    );
+    Ok(found)
+}
+
+/// Search `spans` (which start at span number `first_index`) and return the best
+/// hit per span plus the raw match count.
+fn scan_spans(
+    text: &str,
+    spans: &[TextSpan],
+    first_index: usize,
+    span_matcher: &SpanMatcher,
+) -> Result<(Vec<TextMatch>, usize), Error> {
+    // Each task owns a matcher clone (its own PCRE2 match-data pool).
+    let matcher = &span_matcher.pcre.clone();
     let mut sink = OffsetSink {
         matcher,
         matches: Vec::new(),
@@ -734,10 +1126,17 @@ fn search_blob(archive: &Archive, matcher: &Pcre2Matcher) -> Result<UniqueHits, 
     let mut searcher = text_blob_searcher();
     let mut raw_hits = Vec::new();
     let mut match_count = 0usize;
+    // One SIMD pass over this chunk's text marks the spans that contain a
+    // query literal; the rest never reach PCRE2.
+    let candidates = span_matcher
+        .prefilter
+        .as_ref()
+        .and_then(|prefilter| prefilter_candidates(prefilter, text, spans));
     // Packed spans are adjacent in the UTF-8 blob. A blob-wide `(?=.*a)(?=.*b)`
     // is a zero-width hit at any offset from which both words exist later in
     // the archive. AND means both terms in this span's text.
-    for (span_index, span) in spans.iter().enumerate() {
+    for (offset, span) in spans.iter().enumerate() {
+        let span_index = first_index + offset;
         let span_text = span_str(text, span)?;
         if span_text.is_empty() {
             continue;
@@ -745,6 +1144,19 @@ fn search_blob(archive: &Archive, matcher: &Pcre2Matcher) -> Result<UniqueHits, 
         let Ok(span_index) = u32::try_from(span_index) else {
             continue;
         };
+        // Cheap reject first: one PCRE2 call on the span. Only spans that can
+        // match pay for the line searcher (its per-call setup was about 5 us,
+        // 2 s on the 414k spans of the X archive).
+        let may_match = match &candidates {
+            Some(marks) => marks[offset],
+            None => span_matcher.may_match(span_text.as_bytes()),
+        };
+        if !may_match {
+            continue;
+        }
+        if !matcher.is_match(span_text.as_bytes()).unwrap_or(true) {
+            continue;
+        }
         sink.matches.clear();
         searcher
             .search_slice(matcher, span_text.as_bytes(), &mut sink)
@@ -786,11 +1198,57 @@ fn search_blob(archive: &Archive, matcher: &Pcre2Matcher) -> Result<UniqueHits, 
             raw_hits.push(hit);
         }
     }
-    raw_hits.sort_by_key(|hit| (hit.span_index, hit.byte_off));
-    let hits = materialize(archive, &raw_hits)?;
-    let mut found = unique_hits(hits);
-    found.duplicate_omitted = match_count.saturating_sub(found.hits.len());
-    Ok(found)
+    Ok((raw_hits, match_count))
+}
+
+/// Which of `spans` contain a prefilter literal, from one aho-corasick
+/// pass over their text (SIMD Teddy or memmem) instead of one call per span.
+///
+/// After a match in span X the search resumes at the end of X, so each
+/// marked span costs one hit. A match that starts in X and runs into the
+/// next span marks X (a harmless extra PCRE2 call) and the next span is
+/// still searched from its own start, so every span that fully contains a
+/// literal is marked. `None` (fall back to per-span checks) if spans
+/// are not in ascending, non-overlapping text order.
+fn prefilter_candidates(
+    prefilter: &AhoCorasick,
+    text: &str,
+    spans: &[TextSpan],
+) -> Option<Vec<bool>> {
+    let bounds: Vec<(usize, usize)> = spans
+        .iter()
+        .map(|span| {
+            let start = usize::try_from(span.text_off).ok()?;
+            let end = start.checked_add(usize::try_from(span.len).ok()?)?;
+            (end <= text.len()).then_some((start, end))
+        })
+        .collect::<Option<_>>()?;
+    if bounds.windows(2).any(|pair| pair[0].1 > pair[1].0) {
+        return None;
+    }
+    let mut marks = vec![false; spans.len()];
+    let (Some(&(first, _)), Some(&(_, last))) = (bounds.first(), bounds.last()) else {
+        return Some(marks);
+    };
+    let hay = text.as_bytes();
+    let mut pos = first;
+    while pos < last {
+        let Some(found) = prefilter.find(aho_corasick::Input::new(hay).range(pos..last)) else {
+            break;
+        };
+        let at = found.start();
+        let index = bounds.partition_point(|&(_, end)| end <= at);
+        match bounds.get(index) {
+            Some(&(start, end)) if start <= at => {
+                marks[index] = true;
+                pos = end;
+            }
+            // Started in a gap between spans: keep looking just after it.
+            Some(_) => pos = at + 1,
+            None => break,
+        }
+    }
+    Some(marks)
 }
 
 fn compile_matcher(query: &CompiledQuery) -> Result<Pcre2Matcher, Error> {
@@ -926,7 +1384,7 @@ pub fn write_search_all_exec(
             .map(|(path, hit)| (Some(path.as_path()), hit)),
     );
     let printed = write_search_report(&mut out, &snippet_groups, exec, printed_omitted)?;
-    tracing::info!(unique, printed, duplicate_omitted, "search finished");
+    tracing::debug!(unique, printed, duplicate_omitted, "search finished");
     Ok(())
 }
 
@@ -985,6 +1443,9 @@ pub fn group_snippet_occurrences<'a>(
             archive: archive.map(Path::to_path_buf),
             conversation_id: hit.conversation_id.clone(),
             field: hit.field,
+            title: hit.title.clone(),
+            date: hit.date.clone(),
+            sender: hit.sender.clone(),
         };
         match index_by_text.entry(hit.span_text.clone()) {
             Entry::Occupied(occupied) => {
@@ -1208,8 +1669,13 @@ fn pack_postings(lists: &[Vec<Hit>]) -> Result<Vec<u8>, Error> {
 }
 
 fn materialize(archive: &Archive, hits: &[TextMatch]) -> Result<Vec<SearchHit>, Error> {
+    if hits.is_empty() {
+        // No payload read, so no bytecheck of it (see Archive::open_for_search).
+        return Ok(Vec::new());
+    }
     let text = archive.text()?;
     let root = archive.root()?;
+    let mut locator = ResponseLocator::default();
     let mut out = Vec::with_capacity(hits.len());
     for hit in hits {
         let span = archive.span(hit.span_index as usize)?;
@@ -1229,15 +1695,181 @@ fn materialize(archive: &Archive, hits: &[TextMatch]) -> Result<Vec<SearchHit>, 
             .id
             .as_ref()
             .map(|id| id.as_str().to_owned());
+        let conversation = &record.item.conversation;
+        let title = conversation
+            .title
+            .as_ref()
+            .map(|title| title.as_str().to_owned())
+            .filter(|title| !title.is_empty());
+        let response = locator
+            .locate(archive, record, hit.span_index as usize, &span, span_text)
+            .and_then(|index| record.item.responses.get(index));
+        let sender = response
+            .and_then(|item| item.response.sender.as_ref())
+            .map(|sender| sender.as_str().to_owned())
+            .filter(|sender| !sender.is_empty());
+        let date = response
+            .and_then(|item| item.response.create_time.as_ref())
+            .and_then(archived_timestamp_display)
+            .or_else(|| {
+                conversation
+                    .modify_time
+                    .as_ref()
+                    .or(conversation.create_time.as_ref())
+                    .and_then(archived_timestamp_display)
+            });
         out.push(SearchHit {
             conversation_id,
             field: field_name(span.field_id),
             snippet,
             span_off: span.text_off,
             span_text: span_text.to_owned(),
+            title,
+            date,
+            sender,
         });
     }
     Ok(out)
+}
+
+/// Maps a message span back to the response it came from, per conversation.
+///
+/// Ingest writes spans in order: each conversation's title and summary, then
+/// one span per non-empty text part of each response (see `build_text`). The
+/// first response span of a record is found by binary search; the ordinal of
+/// the span inside that record picks the response. A plain-string message must
+/// equal the span text, or no response is reported (old or unusual layouts
+/// fall back to the conversation time).
+#[derive(Default)]
+struct ResponseLocator {
+    first_span: HashMap<u32, Option<usize>>,
+    ordinals: HashMap<u32, Vec<u32>>,
+}
+
+impl ResponseLocator {
+    fn locate(
+        &mut self,
+        archive: &Archive,
+        record: &crate::archive::ArchivedConversationRecord,
+        span_index: usize,
+        span: &TextSpan,
+        span_text: &str,
+    ) -> Option<usize> {
+        if span.record_kind != crate::archive::RECORD_RESPONSE {
+            return None;
+        }
+        let record_index = span.record_index;
+        let first = *self
+            .first_span
+            .entry(record_index)
+            .or_insert_with(|| first_response_span(archive, record_index));
+        let ordinal = span_index.checked_sub(first?)?;
+        let list = self
+            .ordinals
+            .entry(record_index)
+            .or_insert_with(|| response_ordinals(record));
+        let index = *list.get(ordinal)? as usize;
+        let response = record.item.responses.get(index)?;
+        if let Some(crate::schema::ArchivedJsonAtom::String(body)) =
+            response.response.message.as_ref()
+            && body.as_str() != span_text
+        {
+            return None;
+        }
+        Some(index)
+    }
+}
+
+fn first_response_span(archive: &Archive, record_index: u32) -> Option<usize> {
+    let count = archive.span_count().ok()?;
+    let key = |index: usize| -> Option<(u32, u8)> {
+        let span = archive.span(index).ok()?;
+        let kind = u8::from(span.record_kind == crate::archive::RECORD_RESPONSE);
+        Some((span.record_index, kind))
+    };
+    let target = (record_index, 1u8);
+    let (mut low, mut high) = (0usize, count);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        if key(mid)? < target {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    (low < count && key(low)? == target).then_some(low)
+}
+
+fn response_ordinals(record: &crate::archive::ArchivedConversationRecord) -> Vec<u32> {
+    let mut out = Vec::new();
+    for (index, response) in record.item.responses.iter().enumerate() {
+        let spans = response
+            .response
+            .message
+            .as_ref()
+            .map_or(0, count_message_spans);
+        for _ in 0..spans {
+            out.push(index as u32);
+        }
+    }
+    out
+}
+
+fn count_message_spans(atom: &crate::schema::ArchivedJsonAtom) -> usize {
+    use crate::schema::ArchivedJsonAtom as A;
+    match atom {
+        A::String(value) => usize::from(!value.is_empty()),
+        A::Array(values) => values.iter().map(count_part_spans).sum(),
+        A::Object(_) => count_part_spans(atom),
+        _ => 0,
+    }
+}
+
+fn count_part_spans(atom: &crate::schema::ArchivedJsonAtom) -> usize {
+    use crate::schema::ArchivedJsonAtom as A;
+    match atom {
+        A::String(value) => usize::from(!value.is_empty()),
+        A::Object(fields) => {
+            let mut is_text = false;
+            let mut body_len = None;
+            for (key, value) in fields.iter() {
+                match (key.as_str(), value) {
+                    ("type", A::String(kind)) => is_text = kind.as_str() == "text",
+                    ("text", A::String(body)) => body_len = Some(body.len()),
+                    _ => {}
+                }
+            }
+            usize::from(is_text && body_len.is_some_and(|len| len > 0))
+        }
+        A::Array(values) => values.iter().map(count_part_spans).sum(),
+        _ => 0,
+    }
+}
+
+/// Local `YYYY-MM-DD HH:MM` for a stored timestamp, when it can be read.
+fn archived_timestamp_display(ts: &crate::schema::ArchivedTimestamp) -> Option<String> {
+    use crate::schema::ArchivedTimestamp as T;
+    match ts {
+        T::Iso(text) => crate::timefmt::display_text(text.as_str()),
+        T::BsonDate { date } => archived_atom_display(date),
+        T::Other(atom) => archived_atom_display(atom),
+    }
+}
+
+fn archived_atom_display(atom: &crate::schema::ArchivedJsonAtom) -> Option<String> {
+    use crate::schema::ArchivedJsonAtom as A;
+    use crate::timefmt::{local_minutes, unix_from_number};
+    match atom {
+        A::String(text) => crate::timefmt::display_text(text.as_str()),
+        A::I64(value) => unix_from_number(value.to_native() as f64).map(local_minutes),
+        A::U64(value) => unix_from_number(value.to_native() as f64).map(local_minutes),
+        A::F64(value) => unix_from_number(value.to_native()).map(local_minutes),
+        A::Object(fields) => fields
+            .iter()
+            .find(|(key, _)| matches!(key.as_str(), "$numberLong" | "$date"))
+            .and_then(|(_, value)| archived_atom_display(value)),
+        _ => None,
+    }
 }
 
 fn field_name(field_id: u32) -> &'static str {
@@ -1349,6 +1981,7 @@ mod unique_print_tests {
             snippet: snippet.to_owned(),
             span_off,
             span_text: span_text.to_owned(),
+            ..Default::default()
         }
     }
 
@@ -1437,6 +2070,7 @@ mod unique_print_tests {
                 snippet: "aaa".into(),
                 span_off: 0,
                 span_text: "aaa".into(),
+                ..Default::default()
             },
             SearchHit {
                 conversation_id: Some("same-convo".into()),
@@ -1444,6 +2078,7 @@ mod unique_print_tests {
                 snippet: "aaa".into(),
                 span_off: 40,
                 span_text: "aaa".into(),
+                ..Default::default()
             },
         ]);
         assert_eq!(found.hits.len(), 2);
@@ -1573,6 +2208,7 @@ mod unique_print_tests {
                 snippet: "first snippet".into(),
                 span_off: 0,
                 span_text: "packed body".into(),
+                ..Default::default()
             },
             SearchHit {
                 conversation_id: None,
@@ -1580,6 +2216,7 @@ mod unique_print_tests {
                 snippet: "second snippet".into(),
                 span_off: 80,
                 span_text: "packed body".into(),
+                ..Default::default()
             },
         ]);
         assert_eq!(found.hits.len(), 1);
@@ -1596,6 +2233,7 @@ mod unique_print_tests {
                 snippet: "alpha".into(),
                 span_off: 0,
                 span_text: "alpha body".into(),
+                ..Default::default()
             },
             SearchHit {
                 conversation_id: None,
@@ -1603,6 +2241,7 @@ mod unique_print_tests {
                 snippet: "beta".into(),
                 span_off: 80,
                 span_text: "beta body".into(),
+                ..Default::default()
             },
         ]);
         assert_eq!(found.hits.len(), 2);
@@ -1663,5 +2302,132 @@ mod search_workers_tests {
             2.min(cpus),
             "two archives use min(2, available parallelism) workers"
         );
+    }
+}
+
+#[cfg(test)]
+mod prefilter_tests {
+    use super::{TextSpan, prefilter_candidates};
+
+    #[test]
+    fn prefilter_marks_spans_across_boundaries_and_gaps() {
+        use aho_corasick::AhoCorasick;
+        let prefilter = AhoCorasick::new(["ab", "bc", "zz"]).expect("ac");
+        // "xxa" | "bcy" | gap "-" | "qzz" | "nothing"
+        let text = "xxabcy-qzznothing";
+        let span = |text_off: u64, len: u64| TextSpan {
+            text_off,
+            len,
+            record_kind: 0,
+            record_index: 0,
+            field_id: 0,
+        };
+        let spans = [span(0, 3), span(3, 3), span(7, 3), span(10, 7)];
+        let marks = prefilter_candidates(&prefilter, text, &spans).expect("ordered spans");
+        // "ab" crosses spans 0 and 1: span 0 is an extra candidate, and span 1
+        // is still searched from its own start, where "bc" is.
+        assert_eq!(marks, vec![true, true, true, false]);
+        let unordered = [span(3, 3), span(0, 3)];
+        assert!(prefilter_candidates(&prefilter, text, &unordered).is_none());
+    }
+}
+
+#[cfg(test)]
+mod needle_tests {
+    use super::{CompiledQuery, NeedleSource, SearchFlags, extract_needles, prefilter_pays_off};
+    use crate::query::compile_query;
+
+    fn needles(pattern: &str, ignore_case: bool) -> Option<super::Needles> {
+        let flags = SearchFlags {
+            ignore_case,
+            ..SearchFlags::default()
+        };
+        let query: CompiledQuery = compile_query(pattern, flags).expect("query");
+        extract_needles(&query, Some(pattern))
+    }
+
+    fn strings(found: &super::Needles) -> Vec<String> {
+        let mut out: Vec<String> = found
+            .literals
+            .iter()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn regex_alternation_gives_one_prefix_per_branch() {
+        let found = needles("/(bitcoin|lightning|taproot) fees/", false).expect("literals");
+        assert_eq!(found.source, NeedleSource::RegexPrefixes);
+        assert_eq!(
+            strings(&found),
+            ["bitcoin fees", "lightning fees", "taproot fees"]
+        );
+    }
+
+    #[test]
+    fn caseless_regex_spells_out_unicode_case_variants() {
+        let found = needles("/ok/i", true).expect("literals");
+        let all = strings(&found);
+        assert!(
+            all.contains(&"ok".to_owned()) && all.contains(&"OK".to_owned()),
+            "{all:?}"
+        );
+        assert!(
+            all.iter().any(|lit| lit.contains('\u{212A}')),
+            "KELVIN SIGN folds to k: {all:?}"
+        );
+    }
+
+    #[test]
+    fn patterns_without_a_literal_start_or_pcre_only_syntax_get_none() {
+        assert!(needles(r"/\d{3}-\d{4}x+\w*/", false).is_none_or(|n| !n.literals.is_empty()));
+        assert!(
+            needles(r"/.{0,40}mining/", false).is_none(),
+            "no literal start"
+        );
+        assert!(needles(r"/(\w)\1/", false).is_none(), "backreference");
+        assert!(needles(r"/(?<=@)name/", false).is_none(), "lookbehind");
+        assert!(needles(r"/x?y?/", false).is_none(), "can match empty");
+    }
+
+    #[test]
+    fn human_terms_fold_ascii_and_add_the_two_unicode_extras() {
+        let found = needles("bitcoin mining", true).expect("terms");
+        assert_eq!(found.source, NeedleSource::Terms);
+        assert_eq!(found.terms, 2);
+        assert!(found.ascii_fold);
+        assert_eq!(found.literals.len(), 4, "2 terms + KELVIN SIGN + LONG S");
+        assert!(
+            needles("caf\u{e9} bar", true).is_none(),
+            "non-ASCII caseless term"
+        );
+        assert!(
+            needles("caf\u{e9} bar", false).is_some(),
+            "exact case keeps it"
+        );
+        assert!(prefilter_pays_off(&found));
+    }
+
+    #[test]
+    fn auto_rule_per_query_class() {
+        let on = |pattern: &str, ignore_case: bool| {
+            needles(pattern, ignore_case).is_some_and(|found| prefilter_pays_off(&found))
+        };
+        // Two or more terms: on, either case mode.
+        assert!(on("bitcoin mining", true));
+        assert!(on("bitcoin mining", false));
+        assert!(on("widget OR sprocket OR hyperdrive", true));
+        // One term or phrase: on only when case-sensitive.
+        assert!(!on("hyperdrive", true));
+        assert!(!on("\"let me know if you have any questions\"", true));
+        assert!(on("HyperDrive", false));
+        assert!(on("\"Synth Lizard Club\"", false));
+        // Regexes never use it in auto mode, even with a long literal prefix.
+        assert!(!on("/(bitcoin|lightning|taproot)/", false));
+        assert!(!on("/Bitcoin/", false));
+        // Non-ASCII caseless terms cannot be folded cheaply: no prefilter.
+        assert!(!on("caf\u{e9} bar", true));
     }
 }

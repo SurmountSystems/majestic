@@ -1,0 +1,16 @@
+{"version":"1","backupTimeMs":"1767225600000","currentAppVersion":"Desktop 8.0.0"}
+{"account":{"username":"synthuser.42","givenName":"Synth","familyName":"User"}}
+{"recipient":{"id":"1","contact":{"aci":"AAAA1111","profileGivenName":"Alice","profileFamilyName":"Example"}}}
+{"recipient":{"id":"2","group":{"snapshot":{"title":{"title":"Synth Group"}}}}}
+{"recipient":{"id":"3","self":{}}}
+{"recipient":{"id":"4","contact":{"e164":"15550001111","nickname":{"given":"Bob"},"profileGivenName":"Robert"}}}
+{"chat":{"id":"10","recipientId":"1"}}
+{"chat":{"id":"11","recipientId":"2"}}
+{"chat":{"id":"12","recipientId":"3"}}
+{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1783800000123","outgoing":{"sendStatus":[{"recipientId":"1","timestamp":"1783800001456","delivered":{}}]},"standardMessage":{"text":{"body":"draft the HyperDrive gizmo notes\n\nsynthetic second paragraph about gizmos"}}}}
+{"chatItem":{"chatId":"10","authorId":"1","dateSent":"1700000000000","incoming":{"dateReceived":"1700000001000"},"standardMessage":{"text":{"body":"here is the lizard photo"},"attachments":[{"pointer":{"contentType":"image/png","fileName":"lizard.png"}}],"reactions":[{"emoji":"🔥","authorId":"3","sentTimestamp":"1700000002000"}]}}}
+{"chatItem":{"chatId":"11","authorId":"4","dateSent":"1700000100000","incoming":{},"poll":{"question":"Which catfooding day?","options":[{"option":"Monday"},{"option":"Friday","votes":[{"voterId":"1","voteCount":1}]}]}}}
+{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000200000","directionless":{},"updateMessage":{"groupChange":{"updates":[]}}}}
+{"chatItem":{"chatId":"12","authorId":"3","dateSent":"1700000300000","outgoing":{},"standardMessage":{"text":{"body":"note to self: buy kibble"}}}}
+{"stickerPack":{"packId":"x","packKey":"y"}}
+{"chatItem":{"chatId":"11","authorId":"3","dateSent":"1700000400000","outgoing":{},"standardMessage":{"text":{"body":"care sheets attached"},"attachments":[{"pointer":{"contentType":"text/plain","fileName":"gecko-care.txt","locatorInfo":{"size":65,"plaintextHash":"J7c8snPcZs5xScPVpiz71vVpzNqXM4MqF508l6iIuFo="}}},{"pointer":{"contentType":"application/pdf","fileName":"terrarium.pdf","locatorInfo":{"size":622,"plaintextHash":"NOeIc1ZTJfLd5XCHJzZMfURd0aXWGKmmKCpALwIafkY="}}}]}}}

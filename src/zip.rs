@@ -61,10 +61,19 @@ fn map_zip_path(path: &Path, error: zip::result::ZipError) -> Error {
     Error::ingest(format!("zip {}: {error}", path.display()))
 }
 
+/// Names in the central directory, in archive order. zip 9 returns each name as
+/// a `Result` because a stored name can fail to decode.
+fn entry_names(archive: &ZipArchive<File>) -> Result<Vec<String>, zip::result::ZipError> {
+    archive
+        .file_names()
+        .map(|name| name.map(std::borrow::Cow::into_owned))
+        .collect()
+}
+
 /// Names in the central directory, in archive order.
 pub(crate) fn list_zip_names(path: &Path) -> Result<Vec<String>, Error> {
     let archive = open_archive(path)?;
-    Ok(archive.file_names().map(str::to_owned).collect())
+    entry_names(&archive).map_err(|error| map_zip_path(path, error))
 }
 
 /// Classify from central-directory names. Does not extract.
@@ -183,7 +192,7 @@ fn open_plaintext_entry<'a>(
     index: usize,
     name: &str,
     max_uncompressed: u64,
-) -> Result<Option<zip::read::ZipFile<'a>>, Error> {
+) -> Result<Option<zip::read::ZipFile<'a, File>>, Error> {
     {
         let raw = match archive.by_index_raw(index) {
             Ok(raw) => raw,
@@ -222,7 +231,7 @@ pub(crate) fn for_each_matching_entry(
     mut each: impl FnMut(&str, &mut dyn Read) -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut archive = open_archive(path)?;
-    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let names = entry_names(&archive).map_err(|error| map_zip_path(path, error))?;
     let mut indices: Vec<(usize, String)> = names
         .into_iter()
         .enumerate()
@@ -252,7 +261,7 @@ pub(crate) fn with_named_entry<T>(
         Err(Error::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(err) => return Err(err),
     };
-    let names: Vec<String> = archive.file_names().map(str::to_owned).collect();
+    let names = entry_names(&archive).map_err(|error| map_zip_path(path, error))?;
     let Some(index) = names
         .iter()
         .position(|name| inner_file_name(name).eq_ignore_ascii_case(file_name))

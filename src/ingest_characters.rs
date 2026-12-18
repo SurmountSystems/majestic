@@ -127,12 +127,8 @@ fn character_item(path: &Path) -> Result<ConversationItem, Error> {
                 keys_text = keys_as_text(&atom);
                 extra.insert(key, atom);
             }
-            "value" => {
-                if atom_is_body(&atom) {
-                    value = Some(atom);
-                } else {
-                    extra.insert(key, atom);
-                }
+            "value" if atom_is_body(&atom) => {
+                value = Some(atom);
             }
             _ => {
                 extra.insert(key, atom);

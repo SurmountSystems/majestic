@@ -271,6 +271,11 @@ pub struct Archive {
     tries_off: usize,
     tries_len: usize,
     bao_off: usize,
+    /// File identity at open (device, inode, size, mtime, ctime, payload
+    /// range). A payload bytecheck is remembered under this identity.
+    identity: Option<String>,
+    /// Set once the payload passed bytecheck (or a matching stamp said so).
+    payload_checked: std::sync::OnceLock<()>,
 }
 
 impl Archive {
@@ -281,7 +286,20 @@ impl Archive {
     /// They do not fail this function. The file is not copied to hugetlbfs.
     /// The map does not use `MAP_HUGETLB` on the file descriptor.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, Error> {
-        let path = path.as_ref();
+        Self::open_inner(path.as_ref(), true)
+    }
+
+    /// Like [`Self::open`] but does not bytecheck the rkyv payload up front.
+    ///
+    /// Bytechecking walks the whole payload (about 0.4 s per GB), which a text
+    /// search does not need: it reads only the header, text, spans and tries.
+    /// Anything that reads the payload goes through [`Self::root`], which
+    /// still validates it, so a damaged payload is an error there instead.
+    pub fn open_for_search(path: impl AsRef<Path>) -> Result<Self, Error> {
+        Self::open_inner(path.as_ref(), false)
+    }
+
+    fn open_inner(path: &Path, validate_payload: bool) -> Result<Self, Error> {
         let file = File::open(path)?;
         // SAFETY: Archive keeps the mapping for the life of `mmap`. We never
         // truncate this file while an Archive is live. The map is `PROT_READ`
@@ -318,8 +336,11 @@ impl Archive {
         if mmap.len() > bao_off {
             let _ = parse_bao_region(&mmap[bao_off..])?;
         }
+        let identity = file_identity(&file, payload_off, payload_len);
         let archive = Self {
             path: path.to_path_buf(),
+            identity,
+            payload_checked: std::sync::OnceLock::new(),
             _file: file,
             mmap,
             payload_off,
@@ -340,7 +361,9 @@ impl Archive {
         if !tries.is_empty() {
             crate::trie::validate_tries_header(tries)?;
         }
-        let _ = archive.root()?;
+        if validate_payload {
+            let _ = archive.root()?;
+        }
         Ok(archive)
     }
 
@@ -446,12 +469,55 @@ impl Archive {
     }
 
     /// Zero-copy root after bytecheck.
+    ///
+    /// The full payload bytecheck (about 0.4 s per GB, over 3 s on the 8 GB
+    /// Grok archive) runs once per file version: a pass is remembered in this
+    /// process and in a sidecar stamp (`.NAME.majestic.validated`) holding
+    /// the file's device, inode, size, mtime and ctime. Any write to the file
+    /// changes its ctime, so a stale stamp never matches and the payload is
+    /// checked again. `MAJESTIC_FULL_BYTECHECK=1` ignores stamps.
     pub fn root(&self) -> Result<&ArchivedArchiveRoot, Error> {
         let slice = self.payload_slice()?;
         if slice.is_empty() {
             return Err(Error::InvalidArchive);
         }
-        rkyv::access::<ArchivedArchiveRoot, rkyv::rancor::Error>(slice).map_err(Error::bytecheck)
+        if self.payload_checked.get().is_some() || self.validation_stamp_matches() {
+            let _ = self.payload_checked.set(());
+            // SAFETY: these exact bytes passed `rkyv::access` (bytecheck)
+            // earlier in this process, or the stamp records a pass for this
+            // file identity (dev, inode, size, mtime, ctime, payload range).
+            // The map is read-only and any later write changes the ctime.
+            return Ok(unsafe { rkyv::access_unchecked::<ArchivedArchiveRoot>(slice) });
+        }
+        let root = rkyv::access::<ArchivedArchiveRoot, rkyv::rancor::Error>(slice)
+            .map_err(Error::bytecheck)?;
+        let _ = self.payload_checked.set(());
+        self.write_validation_stamp();
+        Ok(root)
+    }
+
+    /// True when the sidecar stamp records a payload bytecheck pass for this
+    /// exact file version, so [`Self::root`] can skip the check.
+    pub fn validation_stamp_matches(&self) -> bool {
+        if full_bytecheck_forced() {
+            return false;
+        }
+        let (Some(identity), Some(stamp)) = (&self.identity, validation_stamp_path(&self.path))
+        else {
+            return false;
+        };
+        std::fs::read_to_string(stamp).is_ok_and(|saved| saved == *identity)
+    }
+
+    fn write_validation_stamp(&self) {
+        let (Some(identity), Some(stamp)) = (&self.identity, validation_stamp_path(&self.path))
+        else {
+            return;
+        };
+        let tmp = stamp.with_extension(format!("validated.{}.tmp", std::process::id()));
+        if std::fs::write(&tmp, identity).is_ok() && std::fs::rename(&tmp, &stamp).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
     }
 
     /// Owned root via rkyv deserialize. Still no JSON.
@@ -683,6 +749,40 @@ impl Deref for MappedBytes {
     fn deref(&self) -> &[u8] {
         self.as_slice()
     }
+}
+
+/// Sidecar that records a successful payload bytecheck: `.NAME.validated` beside the archive.
+pub fn validation_stamp_path(path: &Path) -> Option<PathBuf> {
+    let name = path.file_name()?.to_str()?;
+    Some(path.with_file_name(format!(".{name}.validated")))
+}
+
+fn full_bytecheck_forced() -> bool {
+    std::env::var_os("MAJESTIC_FULL_BYTECHECK")
+        .is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+#[cfg(unix)]
+fn file_identity(file: &File, payload_off: usize, payload_len: usize) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(format!(
+        "majestic payload bytecheck v1 dev={} ino={} size={} mtime={}.{} ctime={}.{} payload={}+{}\n",
+        meta.dev(),
+        meta.ino(),
+        meta.size(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.ctime(),
+        meta.ctime_nsec(),
+        payload_off,
+        payload_len
+    ))
+}
+
+#[cfg(not(unix))]
+fn file_identity(_file: &File, _payload_off: usize, _payload_len: usize) -> Option<String> {
+    None
 }
 
 fn map_archive_file(file: &File) -> io::Result<MappedBytes> {

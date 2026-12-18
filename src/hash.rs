@@ -12,8 +12,8 @@
 //! the tries region.
 //!
 //! Sync hash API: [`bao_tree::io::outboard::PostOrderMemOutboard::create`]
-//! ([bao-tree 0.16](https://docs.rs/bao-tree/0.16.0/bao_tree/), accessed:
-//! 2026-08-25).
+//! ([bao-tree 0.17](https://docs.rs/bao-tree/0.17.0/bao_tree/), accessed:
+//! 2026-12-17).
 
 use std::fs::File;
 use std::path::Path;

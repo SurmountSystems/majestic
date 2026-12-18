@@ -43,6 +43,7 @@ use crate::MARKDOWN_SERVICE;
 use crate::META_SERVICE;
 use crate::OBSIDIAN_SERVICE;
 use crate::REPORTS_SERVICE;
+use crate::SIGNAL_SERVICE;
 use crate::TELEGRAM_SERVICE;
 use crate::X_SERVICE;
 use crate::archive::{
@@ -55,9 +56,11 @@ use crate::hash::{self, Digest};
 use crate::ingest_characters;
 use crate::ingest_chatgpt;
 use crate::ingest_facebook;
+use crate::ingest_signal;
 use crate::ingest_sqlite;
 use crate::ingest_story_cards;
 use crate::ingest_telegram;
+use crate::ingest_telegram_html;
 use crate::ingest_x;
 use crate::schema::{
     AuthFile, BillingFile, Conversation, ConversationItem, ExtraMap, JsonAtom, Response,
@@ -92,6 +95,9 @@ enum IngestSource {
     Characters(PathBuf),
     Sqlite(PathBuf),
     Telegram(PathBuf),
+    /// Telegram Desktop HTML export folder (`ChatExport_*` with `messages.html`).
+    TelegramHtml(PathBuf),
+    Signal(PathBuf),
     ChatGpt(PathBuf),
     Facebook(PathBuf),
     Twitter(PathBuf),
@@ -109,6 +115,8 @@ impl IngestSource {
             | Self::Characters(path)
             | Self::Sqlite(path)
             | Self::Telegram(path)
+            | Self::TelegramHtml(path)
+            | Self::Signal(path)
             | Self::ChatGpt(path)
             | Self::Facebook(path)
             | Self::Twitter(path)
@@ -204,7 +212,7 @@ pub fn ingest_with_config(
         let found = discover_sources(input, home, config)?;
         if found.is_empty() {
             return Err(Error::ingest(format!(
-                "no Grok dump, ChatGPT conversations export, Telegram result.json, Facebook your_facebook_activity, X account archive, markdown, story-card JSON, character TOML, or session_docs sqlite under {}",
+                "no Grok dump, ChatGPT conversations export, Telegram result.json or messages.html, Signal main.jsonl, Facebook your_facebook_activity, X account archive, markdown, story-card JSON, character TOML, or session_docs sqlite under {}",
                 input.display()
             )));
         }
@@ -222,6 +230,8 @@ pub fn ingest_with_config(
             IngestSource::Characters(path) => acc.ingest_characters(&path)?,
             IngestSource::Sqlite(path) => acc.ingest_sqlite(&path)?,
             IngestSource::Telegram(path) => acc.ingest_telegram(&path)?,
+            IngestSource::TelegramHtml(path) => acc.ingest_telegram_html(&path)?,
+            IngestSource::Signal(path) => acc.ingest_signal(&path)?,
             IngestSource::ChatGpt(path) => acc.ingest_chatgpt(&path)?,
             IngestSource::Facebook(path) => acc.ingest_facebook_dir(&path)?,
             IngestSource::Twitter(path) => acc.ingest_twitter_dir(&path)?,
@@ -390,6 +400,8 @@ fn source_payload_identity(
         | IngestSource::Characters(_)
         | IngestSource::Sqlite(_)
         | IngestSource::Facebook(_)
+        | IngestSource::Signal(_)
+        | IngestSource::TelegramHtml(_)
         | IngestSource::Twitter(_) => Ok(None),
     }
 }
@@ -868,6 +880,31 @@ impl Accumulator {
         Ok(())
     }
 
+    fn ingest_telegram_html(&mut self, path: &Path) -> Result<(), Error> {
+        let export_index = u32_fit_usize(self.exports.len(), "export count")?;
+        let (item, extra) = ingest_telegram_html::read_telegram_html(path)?;
+        self.add_conversation(export_index, item)?;
+        self.exports.push(ExportManifest {
+            source_path: path.display().to_string(),
+            id: None,
+            extra,
+        });
+        Ok(())
+    }
+
+    fn ingest_signal(&mut self, path: &Path) -> Result<(), Error> {
+        let export_index = u32_fit_usize(self.exports.len(), "export count")?;
+        let extra = ingest_signal::for_each_signal_conversation(path, |item| {
+            self.add_conversation(export_index, item)
+        })?;
+        self.exports.push(ExportManifest {
+            source_path: path.display().to_string(),
+            id: None,
+            extra,
+        });
+        Ok(())
+    }
+
     fn ingest_chatgpt(&mut self, path: &Path) -> Result<(), Error> {
         let export_index = u32_fit_usize(self.exports.len(), "export count")?;
         let mut extra = ExtraMap::new();
@@ -1119,7 +1156,70 @@ impl Accumulator {
         Ok(())
     }
 
+    /// One manifest entry per source. Re-ingesting a path used to append another
+    /// entry each time; entries with the same source path and id now merge into
+    /// the first (newer extra keys win) and every export index is remapped.
+    fn dedupe_exports(&mut self) {
+        let mut first: HashMap<(String, Option<String>), u32> = HashMap::new();
+        let mut remap: Vec<u32> = Vec::with_capacity(self.exports.len());
+        let mut kept: Vec<ExportManifest> = Vec::with_capacity(self.exports.len());
+        for export in std::mem::take(&mut self.exports) {
+            let key = (export.source_path.clone(), export.id.clone());
+            if let Some(&index) = first.get(&key) {
+                let slot = &mut kept[index as usize];
+                slot.extra = union_extra(std::mem::take(&mut slot.extra), export.extra, true);
+                remap.push(index);
+            } else {
+                let index = u32::try_from(kept.len()).unwrap_or(u32::MAX);
+                first.insert(key, index);
+                remap.push(index);
+                kept.push(export);
+            }
+        }
+        self.exports = kept;
+        if remap
+            .iter()
+            .enumerate()
+            .all(|(old, new)| old as u32 == *new)
+        {
+            return;
+        }
+        let map = |index: u32| remap.get(index as usize).copied().unwrap_or(index);
+        let map_list = |list: &mut Vec<u32>| {
+            let mut out: Vec<u32> = Vec::with_capacity(list.len());
+            for index in list.iter().map(|index| map(*index)) {
+                if !out.contains(&index) {
+                    out.push(index);
+                }
+            }
+            *list = out;
+        };
+        for record in &mut self.conversations {
+            record.export_index = map(record.export_index);
+            map_list(&mut record.export_indices);
+        }
+        for entry in &mut self.assets {
+            entry.export_index = map(entry.export_index);
+            map_list(&mut entry.export_indices);
+        }
+        for tagged in self
+            .media_posts
+            .iter_mut()
+            .chain(self.projects.iter_mut())
+            .chain(self.tasks.iter_mut())
+        {
+            tagged.export_index = map(tagged.export_index);
+        }
+        for auth in &mut self.auth {
+            auth.export_index = map(auth.export_index);
+        }
+        for billing in &mut self.billing {
+            billing.export_index = map(billing.export_index);
+        }
+    }
+
     fn pack(mut self, output: &Path) -> Result<IngestReport, Error> {
+        self.dedupe_exports();
         u32_fit_usize(self.conversations.len(), "conversation count")?;
         u32_fit_usize(self.assets.len(), "asset count")?;
         if self.conversations.len() != self.idents.len() {
@@ -1393,6 +1493,22 @@ fn merge_responses(
                             union_extra(dest[index].extra.clone(), item.extra, false);
                         continue;
                     }
+                    // A newer renderer of the same source message (e.g. Signal
+                    // attachment lines with size and extracted text) replaces
+                    // the older rendering instead of sitting beside it.
+                    let existing_render = render_version(&dest[index]);
+                    let incoming_render = render_version(&item);
+                    if incoming_render != existing_render {
+                        if incoming_render > existing_render {
+                            let mut kept = item;
+                            kept.extra = union_extra(dest[index].extra.clone(), kept.extra, true);
+                            dest[index] = kept;
+                        } else {
+                            dest[index].extra =
+                                union_extra(dest[index].extra.clone(), item.extra, false);
+                        }
+                        continue;
+                    }
                     let existing_len = message_len(&dest[index]);
                     let incoming_len = message_len(&item);
                     if incoming_len > existing_len {
@@ -1409,7 +1525,37 @@ fn merge_responses(
             }
         }
     }
+    // Older renderings left over from earlier merges (an archive can hold
+    // several responses with one id) go once a newer rendering exists.
+    let mut newest: HashMap<String, i64> = HashMap::new();
+    for item in &dest {
+        if let Some(id) = item.response._id.as_ref() {
+            let render = render_version(item);
+            newest
+                .entry(id.clone())
+                .and_modify(|best| *best = (*best).max(render))
+                .or_insert(render);
+        }
+    }
+    dest.retain(|item| {
+        item.response._id.as_ref().is_none_or(|id| {
+            newest
+                .get(id)
+                .is_none_or(|best| render_version(item) >= *best)
+        })
+    });
     Ok(dest)
+}
+
+/// Response key that names the renderer generation of a message body.
+pub(crate) const RENDER_VERSION_KEY: &str = "memex_render";
+
+fn render_version(item: &ResponseItem) -> i64 {
+    match item.response.extra.get(RENDER_VERSION_KEY) {
+        Some(JsonAtom::I64(version)) => *version,
+        Some(JsonAtom::U64(version)) => i64::try_from(*version).unwrap_or(i64::MAX),
+        _ => 0,
+    }
 }
 
 fn message_len(item: &ResponseItem) -> usize {
@@ -1648,6 +1794,12 @@ fn discover_sources(
         if is_session_sqlite_path(input) {
             return Ok(vec![IngestSource::Sqlite(input.to_path_buf())]);
         }
+        if ingest_signal::is_signal_main_jsonl(input) {
+            return Ok(vec![IngestSource::Signal(input.to_path_buf())]);
+        }
+        if let Some(dir) = ingest_telegram_html::telegram_html_dir_of_file(input) {
+            return Ok(vec![IngestSource::TelegramHtml(dir)]);
+        }
         if is_jsonl(input) {
             return Ok(vec![IngestSource::SessionJsonl(input.to_path_buf())]);
         }
@@ -1719,11 +1871,17 @@ fn discover_sources(
     if ingest_x::is_twitter_dir(input) {
         return Ok(vec![IngestSource::Twitter(input.to_path_buf())]);
     }
+    if let Some(main) = ingest_signal::signal_main_in_dir(input) {
+        return Ok(vec![IngestSource::Signal(main)]);
+    }
     if is_obsidian_vault(input) {
         return Ok(vec![IngestSource::Markdown(input.to_path_buf())]);
     }
     if let Some(telegram) = telegram_result_in_dir(input)? {
         return Ok(vec![IngestSource::Telegram(telegram)]);
+    }
+    if ingest_telegram_html::is_telegram_html_dir(input) {
+        return Ok(vec![IngestSource::TelegramHtml(input.to_path_buf())]);
     }
     if is_agents_reports_dir(input) {
         return Ok(vec![IngestSource::Markdown(input.to_path_buf())]);
@@ -1795,6 +1953,14 @@ fn walk_sources(
         out.push(IngestSource::Telegram(telegram));
         return Ok(());
     }
+    if ingest_telegram_html::is_telegram_html_dir(dir) {
+        out.push(IngestSource::TelegramHtml(dir.to_path_buf()));
+        return Ok(());
+    }
+    if let Some(main) = ingest_signal::signal_main_in_dir(dir) {
+        out.push(IngestSource::Signal(main));
+        return Ok(());
+    }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -1861,7 +2027,7 @@ pub fn infer_ingest_scope(input: &Path) -> Result<InferredScope, Error> {
     infer_ingest_scope_in(input, Path::new(""), &Config::crate_defaults())
 }
 
-fn infer_ingest_scope_in(
+pub(crate) fn infer_ingest_scope_in(
     input: &Path,
     home: &Path,
     config: &Config,
@@ -1894,6 +2060,9 @@ fn infer_ingest_scope_at_path(
         return infer_grok_export_scope(input);
     }
     if let Some(scope) = infer_telegram_scope(input)? {
+        return Ok(scope);
+    }
+    if let Some(scope) = infer_signal_scope(input)? {
         return Ok(scope);
     }
     let grok = find_grok_backends(input, home, config)?;
@@ -2216,7 +2385,40 @@ fn infer_telegram_zip_scope(input: &Path) -> Result<Option<InferredScope>, Error
     }))
 }
 
+/// Signal export folder or its `main.jsonl`. Account is the export username stem, else `$USER`.
+fn infer_signal_scope(input: &Path) -> Result<Option<InferredScope>, Error> {
+    let main = if input.is_file() {
+        ingest_signal::is_signal_main_jsonl(input).then(|| input.to_path_buf())
+    } else if input.is_dir() {
+        ingest_signal::signal_main_in_dir(input)
+    } else {
+        None
+    };
+    let Some(main) = main else {
+        return Ok(None);
+    };
+    let account = match ingest_signal::signal_account_stem(&main)? {
+        Some(account) => account,
+        None => process_user_account()?,
+    };
+    Ok(Some(InferredScope {
+        service: SIGNAL_SERVICE.to_owned(),
+        account,
+    }))
+}
+
 fn infer_telegram_scope(input: &Path) -> Result<Option<InferredScope>, Error> {
+    let html_dir = if input.is_dir() {
+        ingest_telegram_html::is_telegram_html_dir(input)
+    } else {
+        ingest_telegram_html::telegram_html_dir_of_file(input).is_some()
+    };
+    if html_dir {
+        return Ok(Some(InferredScope {
+            service: TELEGRAM_SERVICE.to_owned(),
+            account: process_user_account()?,
+        }));
+    }
     let path = if input.is_file() {
         input.to_path_buf()
     } else if input.is_dir() {
@@ -2279,7 +2481,7 @@ pub(crate) fn discover_home_export_paths(
     Ok(out)
 }
 
-fn walk_home_scan(
+pub(crate) fn walk_home_scan(
     home: &Path,
     dir: &Path,
     depth: u32,
@@ -2303,6 +2505,14 @@ fn walk_home_scan(
         return Ok(());
     }
     if ingest_x::is_twitter_dir(dir) {
+        out.push(dir.to_path_buf());
+        return Ok(());
+    }
+    if let Some(main) = ingest_signal::signal_main_in_dir(dir) {
+        out.push(main);
+        return Ok(());
+    }
+    if ingest_telegram_html::is_telegram_html_dir(dir) {
         out.push(dir.to_path_buf());
         return Ok(());
     }
@@ -2412,7 +2622,11 @@ fn scan_xdg_data_home(home: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn home_scan_skip_reason(home: &Path, path: &Path, config: &Config) -> Option<&'static str> {
+pub(crate) fn home_scan_skip_reason(
+    home: &Path,
+    path: &Path,
+    config: &Config,
+) -> Option<&'static str> {
     let dest = crate::config::expand_tilde(&config.memex_dir, home);
     if path == dest || path.starts_with(&dest) {
         return Some("$HOME/memex is the archive destination, not a source");
@@ -2459,7 +2673,7 @@ fn home_scan_skip_reason(home: &Path, path: &Path, config: &Config) -> Option<&'
     }
 }
 
-fn is_home_scan_session_sqlite(path: &Path) -> bool {
+pub(crate) fn is_home_scan_session_sqlite(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
@@ -3065,7 +3279,7 @@ fn create_output_parent(output: &Path) -> Result<(), Error> {
     }
 }
 
-fn is_session_sqlite_path(path: &Path) -> bool {
+pub(crate) fn is_session_sqlite_path(path: &Path) -> bool {
     if is_grok_oss_db_name(path) {
         return false;
     }
@@ -3095,11 +3309,11 @@ fn is_sqlite_magic(path: &Path) -> bool {
     matches!(file.read_exact(&mut header), Ok(())) && header.as_slice() == SQLITE_MAGIC
 }
 
-fn is_obsidian_vault(path: &Path) -> bool {
+pub(crate) fn is_obsidian_vault(path: &Path) -> bool {
     path.is_dir() && path.join(".obsidian").is_dir()
 }
 
-fn is_agents_reports_dir(path: &Path) -> bool {
+pub(crate) fn is_agents_reports_dir(path: &Path) -> bool {
     let mut components = path.components().rev();
     let Some(last) = components.next() else {
         return false;
@@ -3415,7 +3629,7 @@ fn dir_account_name(path: &Path) -> Result<String, Error> {
         })
 }
 
-fn process_user_account() -> Result<String, Error> {
+pub(crate) fn process_user_account() -> Result<String, Error> {
     for key in ["USER", "USERNAME"] {
         if let Ok(user) = std::env::var(key)
             && !user.is_empty()
@@ -3428,6 +3642,51 @@ fn process_user_account() -> Result<String, Error> {
 
 #[cfg(test)]
 mod home_scan_skip_tests {
+    #[test]
+    fn newer_render_replaces_older_render_in_either_order() {
+        use super::*;
+        fn response(body: &str, render: Option<i64>) -> ResponseItem {
+            let mut extra = ExtraMap::new();
+            if let Some(render) = render {
+                extra.insert(RENDER_VERSION_KEY.to_owned(), JsonAtom::I64(render));
+            }
+            ResponseItem {
+                response: Response {
+                    _id: Some("1700000400000:recipient:3".to_owned()),
+                    message: Some(JsonAtom::String(body.to_owned())),
+                    extra,
+                    ..Default::default()
+                },
+                share_link: None,
+                extra: ExtraMap::new(),
+            }
+        }
+        let old = response("care [attachment: a.pdf (application/pdf)]", None);
+        let new = response(
+            "care [attachment: a.pdf (application/pdf, 622 B)]\nchecklist",
+            Some(2),
+        );
+        for (dest, incoming) in [(old.clone(), new.clone()), (new.clone(), old.clone())] {
+            let merged = merge_responses(vec![dest], vec![incoming]).expect("merge");
+            assert_eq!(merged.len(), 1, "one response per message id");
+            assert_eq!(merged[0].response.message, new.response.message);
+        }
+        let merged =
+            merge_responses(vec![old.clone(), old.clone()], vec![new.clone()]).expect("merge");
+        assert_eq!(
+            merged.len(),
+            1,
+            "stale duplicates of an older render are dropped"
+        );
+        let edited = response("care, edited", Some(2));
+        let merged = merge_responses(vec![new.clone()], vec![edited]).expect("merge");
+        assert_eq!(
+            merged.len(),
+            2,
+            "same renderer, different text is still kept"
+        );
+    }
+
     use std::fs;
     use std::path::Path;
 

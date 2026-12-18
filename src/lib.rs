@@ -67,9 +67,11 @@ pub mod ingest;
 mod ingest_characters;
 mod ingest_chatgpt;
 mod ingest_facebook;
+mod ingest_signal;
 mod ingest_sqlite;
 mod ingest_story_cards;
 mod ingest_telegram;
+mod ingest_telegram_html;
 mod ingest_x;
 pub mod logging;
 pub mod mcp;
@@ -77,7 +79,10 @@ pub mod query;
 pub mod rpc;
 pub mod schema;
 pub mod serve;
+mod signal_attachments;
+pub(crate) mod timefmt;
 pub mod trie;
+pub mod update;
 pub mod wire;
 pub(crate) mod zip;
 pub mod zstd_file;
@@ -92,6 +97,8 @@ pub const REPORTS_SERVICE: &str = "agents/reports";
 pub const OBSIDIAN_SERVICE: &str = "notes/obsidian";
 /// Markdown tree with no `.obsidian/` directory.
 pub const MARKDOWN_SERVICE: &str = "notes/markdown";
+/// Signal Desktop backup export (`signal-export-*/main.jsonl`).
+pub const SIGNAL_SERVICE: &str = "social/signal";
 /// Telegram Desktop JSON export (`result.json`).
 pub const TELEGRAM_SERVICE: &str = "social/telegram";
 /// ChatGPT account export (`conversations-*.json` plus `user.json`).
@@ -100,6 +107,11 @@ pub const CHATGPT_SERVICE: &str = "agents/chatgpt";
 pub const META_SERVICE: &str = "social/meta";
 /// X account archive (`data/account.js` plus `data/tweet.js` or `data/tweets.js`).
 pub const X_SERVICE: &str = "social/x";
+
+/// `YYYY-MM-DD HH:MM` in this process's local time zone for Unix seconds.
+pub fn local_time_minutes(unix: i64) -> String {
+    timefmt::local_minutes(unix)
+}
 
 /// Process `$HOME`. Empty or unset is [`Error::HomeUnset`].
 pub fn home_dir() -> Result<PathBuf, Error> {
@@ -242,7 +254,7 @@ fn reject_scope_part(kind: &str, value: &str, example: &str) -> Result<(), Error
 pub use archive::{
     Archive, ArchiveRoot, ArchiveStats, AssetEntry, ConversationRecord, ExportManifest,
     FIELD_MESSAGE, FIELD_SUMMARY, FIELD_TITLE, MAGIC, RECORD_CONVERSATION, RECORD_RESPONSE,
-    TaggedAuth, TaggedBilling, TaggedJson, TextSpan, VERSION,
+    TaggedAuth, TaggedBilling, TaggedJson, TextSpan, VERSION, validation_stamp_path,
 };
 pub use config::{CliOverlay, Config, config_file_path, config_file_path_from, expand_tilde};
 pub use ingest::{
@@ -259,11 +271,12 @@ pub use schema::{
 pub use trie::{
     DEFAULT_SEARCH_MAX_COUNT, SearchExec, SearchFlags, SearchFormat, SearchGroup, SearchHit,
     SearchOccurrence, SearchOrigin, SearchSnippetGroup, SearchStatus, SearchStatusSink,
-    group_snippet_occurrences, search, search_all_archives, search_all_archives_with,
-    search_all_archives_with_status, search_default, search_default_exec,
-    search_default_exec_with_status, search_default_with, search_query, search_with,
-    write_default_search, write_search, write_search_all, write_search_all_exec,
-    write_search_all_with, write_search_exec, write_search_with,
+    group_snippet_occurrences, search, search_all_archives, search_all_archives_tuned,
+    search_all_archives_with, search_all_archives_with_status, search_all_archives_with_threads,
+    search_default, search_default_exec, search_default_exec_with_status, search_default_with,
+    search_paths_exec, search_query, search_with, write_default_search, write_search,
+    write_search_all, write_search_all_exec, write_search_all_with, write_search_exec,
+    write_search_with,
 };
 pub use wire::{WireFormat, encode_rpc, parse_rpc_value};
 

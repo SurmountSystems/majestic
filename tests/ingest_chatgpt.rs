@@ -32,8 +32,8 @@ fn process_user() -> String {
         .expect("USER or USERNAME must be set for process-account inference")
 }
 
-fn operator_memex() -> &'static Path {
-    Path::new("/home/hunter/memex")
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn assert_not_operator_memex(path: &Path) {

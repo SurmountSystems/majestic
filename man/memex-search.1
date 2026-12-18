@@ -1,21 +1,25 @@
-.TH MEMEX-SEARCH 1 "August 2026" "memex 0.1.2" "User Commands"
+.TH MEMEX-SEARCH 1 "December 2026" "memex 0.2.0" "User Commands"
 .SH NAME
 memex-search \- search memex archives with PCRE2 patterns
 .SH SYNOPSIS
 .B memex search
-.RI [ -i ]
+.RI [ -c ]
 .RI [ -w ]
 .RI [ -F ]
-.RI [ -m " N]"
+.RI [ -n " N]"
+.RI [ -s " SOURCE]"
+.RI [ --newest ]
 .RI [ --format " FMT]"
 .I PATTERN
 .RI [ ARCHIVE ]
 .PP
 .B memex search
-.RI [ -i ]
+.RI [ -c ]
 .RI [ -w ]
 .RI [ -F ]
-.RI [ -m " N]"
+.RI [ -n " N]"
+.RI [ -s " SOURCE]"
+.RI [ --newest ]
 .RI [ --format " FMT]"
 .B --service
 .I FOLDER
@@ -50,8 +54,15 @@ Search reads that map. It does not copy the text blob into a
 RSS is the pages the CPU has faulted, not the file size at mmap. The intended
 page for text is 2 MiB. New ingest pads so text starts at a 2 MiB file offset.
 A systemwide search maps all listed archives, holds those maps, compiles PCRE2
-once, then runs PCRE2 on each packed span of already-mapped text with min(file
-count, available parallelism) workers. AND requires both words in the same
+once, then runs PCRE2 on each packed span of already-mapped text. Archives are
+searched in parallel, and a large archive is split into span chunks searched
+in parallel. The rkyv payload is validated only for archives with hits.
+Each span gets one cheap PCRE2 match test first; only spans that can match
+run the line searcher.
+Archives open and search in parallel on one worker pool.
+For two or more terms, or one case-sensitive term, an aho-corasick SIMD pass
+first marks spans containing a query literal. Results never change.
+AND requires both words in the same
 title or the same message, not anywhere in the archive. Search does not call
 .B MADV_DONTNEED
 after every archive while the search is still running. Hits are unique
@@ -61,7 +72,7 @@ conversation id, and field. Two conversation ids or two archives with the
 same sentence are one snippet and two occurrence rows. Two different bodies
 stay two snippet blocks. One packed message is one hit even when PCRE2
 matches it many times. Duplicate packed copies of the same body in one
-conversation print once. Default print cap is 100 snippet groups.
+conversation print once. Default print cap is 25 results.
 It does not walk
 .B $HOME
 for live export dumps. Ingest owns discovery. It does not mmap
@@ -74,9 +85,12 @@ not slash-wrapped is a human query. Slash-wrapped
 .B /regex/flags
 is PCRE2 (the same engine as
 .BR "rg -P" ).
-There is no PCRE1 and no rust-regex fallback. After mapping, search logs
-.B searching N archives
-on stderr, then one compact line per worker completion. It clones the PCRE2
+There is no PCRE1 and no rust-regex fallback. Per-archive progress is DEBUG on
+stderr
+.RB ( MEMEX_LOG=debug ).
+A human AND compiles to
+.BR (?m:^)(?=.*a)(?=.*b) ;
+the line anchor keeps long messages from costing quadratic time. It clones the PCRE2
 matcher per worker so match-data is not shared.
 .PP
 .B --service
@@ -94,12 +108,34 @@ under
 .IR max_count ,
 .IR format ,
 .IR archive ).
-A missing file uses crate defaults (flags false, max_count 100, format human, archive unset). CLI flags
+A missing file uses crate defaults (ignore_case true, other flags false, max_count 25, format human, archive unset). CLI flags
 override the file.
+.SH ENVIRONMENT
+.TP
+.B MAJESTIC_SEARCH_THREADS
+Worker count for search (default: all cores; 1 is serial).
+.TP
+.B MAJESTIC_PREFILTER
+0 turns the literal prefilter off, 1 forces it on (profiling).
+.TP
+.B MAJESTIC_FULL_BYTECHECK
+1 ignores the \&.NAME.validated payload-check stamps.
 .SH OPTIONS
 .TP
+.BR -c ", " --case-sensitive
+Match exact letter case. Without it, search ignores case (Unicode).
+.TP
 .BR -i ", " --ignore-case
-Case insensitive (Unicode).
+Ignore case. Already the default; kept for old scripts.
+.TP
+.BR -s ", " --source " SOURCE"
+Only these sources (comma-separated or repeated): x, twitter, signal,
+telegram, tg, meta, facebook, instagram, grok, grok-oss, sessions, chatgpt,
+reports, obsidian, vaults, markdown, notes, social, agents, eridu, a folder such
+as social/x, or one archive such as obsidian/AlphaNotes. Unknown names are an error.
+.TP
+.B --newest
+Sort results by date, newest first.
 .TP
 .BR -w ", " --word-regexp
 Whole word. Without
@@ -109,18 +145,19 @@ a match may sit inside a stored word.
 .BR -F ", " --fixed-strings
 Phrase or literal string.
 .TP
-.BR -m " N" ", " --max-count " N"
-Unique messages printed per archive. Default 100. 0 means no cap.
+.BR -n " N" ", " --limit " N" ", " -m " N" ", " --max-count " N"
+Results printed. Default 25. 0 means no cap. The footer says how many were held back.
 .TP
 .BI --format " human|json|toon"
 Stdout report encoding. Default
-.BR human
-(grouped snippets and occurrence rows).
+.BR human :
+per result the archive, local date, title, sender and a one-line snippet,
+then a footer with counts and time.
 .B json
 and
 .B toon
 use the same hit objects as MCP (a hits array of snippet groups and occurrences).
-Status (searching N archives, then searching k/N path and a running unique-hit count) goes to stderr. Do not print one line per match.
+A missing archive, an unknown source, and a bad regex exit 1 with a one-line error.
 .TP
 .BI --service " FOLDER"
 Folder under
@@ -168,7 +205,12 @@ memex search 'lizard AND the'
 memex search '"hello world"'
 memex search '/Catfooding/i'
 memex search -F 'hello world'
-memex search -i catfooding
+memex search hyperdrive
+memex search 'HyperDrive kit'
+memex search -s signal HyperDrive
+memex search -s obsidian/AlphaNotes bitcoin
+memex search -n 0 --newest widget
+memex search -c Catfooding
 memex search -w food
 memex search --format json 'lizard AND the'
 memex search --service agents/grok --account personal PATTERN

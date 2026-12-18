@@ -1,4 +1,4 @@
-.TH MEMEX 1 "August 2026" "memex 0.1.2" "User Commands"
+.TH MEMEX 1 "December 2026" "memex 0.2.0" "User Commands"
 .SH NAME
 memex \- personal memex ingest, search, stats, and compress
 .SH SYNOPSIS
@@ -33,7 +33,13 @@ same packed span (one title or one message), not anywhere in the archive.
 .B ingest
 Ingest Grok dumps, ChatGPT conversations, Facebook DYI zips, X account
 archives, Telegram
-.BR result.json ,
+.B result.json
+or HTML
+.RB ( ChatExport_*/messages.html ),
+Signal exports
+.RB ( signal-export-*/main.jsonl ;
+attachments become [attachment: NAME (TYPE, SIZE)] lines, and text from
+plain-text files, PDFs via pdftotext and .docx is indexed, up to 32 KB each),
 session JSONL, markdown, story-card JSON arrays, character TOML, Obsidian, reports, or session_docs sqlite.
 Story-card JSON and character TOML need
 .B --service
@@ -42,19 +48,46 @@ and
 (or
 .BR -o ).
 Home scan does not treat a random JSON array as story cards.
-With no paths,
+Paths are required: a bare
 .B memex ingest
+is an error that points at
+.BR "memex update" .
+.B memex ingest --scan-home
 scans
 .B $HOME
-for known export shapes. Home scan skips system trash by default. Extra skips
+for known export shapes.
+Re-ingesting a path merges into its existing manifest entry. Home scan skips system trash by default. Extra skips
 belong in
 .B skip_directories
 in the config file. Crate defaults do not skip
 .BR ~/.agents/trash .
 .TP
+.BR update " (alias " refresh )
+Find every known source (exports in ~/Downloads, ~/Documents and ~/Desktop,
+every Obsidian vault and
+.B .agents/reports
+folder under
+.BR $HOME ,
+grok-oss session sqlite, and every path already in an archive manifest),
+print a plan with a state per source, and ingest only new or changed ones.
+.B --dry-run
+.RB ( -n )
+writes nothing.
+.B --force
+re-ingests unchanged sources.
+.BI -s " SOURCE"
+limits the refresh.
+.BI --backup-dir " DIR"
+copies each archive before it is rewritten. Exits non-zero when an archive fails.
+.TP
 .B search
-Search mmap archives under
-.BR ~/memex .
+Search every archive under
+.BR ~/memex
+by default, ignoring letter case, 25 results.
+.BI -s " SOURCE"
+narrows it (x, signal, telegram, meta, grok, grok-oss, chatgpt, reports,
+obsidian, markdown, notes, social, agents, eridu, a folder such as social/x,
+or one archive such as obsidian/AlphaNotes).
 See
 .BR memex-search (1)
 and
@@ -62,11 +95,14 @@ and
 below.
 .TP
 .B stats
-Print archive counts. Needs
+With no arguments, print one line per archive and a total
+.RB ( -s
+narrows it). With
 .B --service
 and
 .BR --account ,
-or an explicit archive path.
+or an archive path, print that archive's counts. A missing archive is
+.BR "archive not found" .
 .TP
 .B compress
 Write
@@ -246,7 +282,7 @@ Want                 Pattern
 OR                   lizard OR catfooding  or  lizard|catfooding
 AND, any order       lizard AND the
 Phrase               "hello world"  or  -F 'hello world'
-Case insensitive     -i  or  /Catfooding/i
+Letter case          ignored by default; -c for exact case
 Whole word           -w
 Regex                /<regex>/  flags: i, g, m, s, x
 .fi
@@ -260,8 +296,13 @@ memex search '"hello world"'
 memex search '/Catfooding/i'
 memex search --format json 'lizard AND the'
 memex search -F 'hello world'
-memex search -i catfooding
+memex search -c Catfooding
+memex search -s signal,telegram alice
+memex search -n 0 --newest widget
 memex search -w food
+memex update --dry-run
+memex update
+memex stats
 .fi
 .SH LOGGING
 The terminal shows error and info by default. It does not show warn, debug, or

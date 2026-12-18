@@ -188,7 +188,7 @@ file, then `MEMEX_*` environment variables (nested keys use a double
 underscore, for example `MEMEX_SEARCH__IGNORE_CASE`), then CLI flags the user
 passed. CLI flags override the file. `--memex-dir` overrides `memex_dir`.
 
-Layers use figment 0.10 (toml plus env) with serde, and directories 5 for the
+Layers use figment 0.10 (toml plus env) with serde, and directories 6 for the
 XDG config directory. Figment overlays defaults, a file, env, and CLI. confy
 cannot overlay layers. Clap has no env feature; overlay uses
 `ValueSource::CommandLine` so clap defaults do not wipe the file.

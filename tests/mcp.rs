@@ -20,8 +20,8 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn operator_memex() -> &'static Path {
-    Path::new("/home/hunter/memex")
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn operator_leftover_archive() -> PathBuf {
@@ -44,7 +44,7 @@ fn assert_operator_memex_untouched(before: Option<(std::time::SystemTime, u64)>)
         None => {
             assert!(
                 !operator_leftover_archive().exists(),
-                "MCP search must not write /home/hunter/memex/archive.majestic"
+                "MCP search must not write ~/memex/archive.majestic"
             );
         }
     }
@@ -221,7 +221,7 @@ fn mcp_search_all_uses_fake_home() {
         for occurrence in occurrences {
             let archive = occurrence["archive"].as_str().expect("archive path");
             assert!(
-                !archive.starts_with("/home/hunter/memex"),
+                !archive.starts_with(operator_memex().to_string_lossy().as_ref()),
                 "search must not read the operator memex directory, got {archive}"
             );
             assert!(

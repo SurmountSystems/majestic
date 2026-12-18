@@ -53,6 +53,43 @@ place.
    conversation ids or two archives with the same sentence are one snippet and
    two occurrence rows. Two different bodies stay two snippet blocks.
 
+## Everyday use
+
+```bash
+memex search hyperdrive                    # every archive, any letter case, 25 results
+memex search 'HyperDrive kit'             # both words on one line of one message
+memex search -s signal,telegram alice      # only some sources
+memex search -s obsidian/AlphaNotes bitcoin    # one archive (source/name)
+memex search -n 0 --newest widget         # every result, newest first
+memex search -c HyperDrive                 # exact letter case
+memex update --dry-run                   # what a refresh would ingest, and why
+memex update                             # ingest new and changed sources (alias: refresh)
+memex stats                              # one line per archive
+```
+
+Source names for `-s`: `x`/`twitter`, `signal`, `telegram`/`tg`,
+`meta`/`facebook`/`instagram`, `grok`, `grok-oss`/`sessions`, `chatgpt`,
+`reports`, `obsidian`/`vaults`, `markdown`, `notes`, `social`, `agents`,
+`eridu`, or a folder under `~/memex` such as `social/x`. Add `/name` to pick one
+archive (`obsidian/AlphaNotes`, `social/telegram/synthuser`). Case does not matter.
+
+`memex update` finds every known source and ingests only what is new or changed:
+export dirs and zips in `~/Downloads`, `~/Documents` and `~/Desktop`, every Obsidian
+vault under `$HOME` (any folder with `.obsidian/`, skipping caches and `node_modules`),
+every `.agents/reports` folder, `~/.grok/sessions/session_search.sqlite`, and every
+path already recorded in an archive manifest. Per source it prints a state (`new
+archive`, `not ingested yet`, `changed`, `unchanged`, `duplicate` for a zip beside its
+unpacked folder or a byte-identical zip, `unreadable` for a damaged export).
+A Telegram `result.json` that stops right after the chat header (an export
+that was cancelled or interrupted) is reported as `interrupted Telegram export`
+with its size and chat name, so you know to export that chat again.
+`--dry-run` (`-n`) writes nothing. `--force` re-ingests unchanged sources. `-s SOURCE`
+limits the refresh. `--backup-dir DIR` copies each archive into `DIR` before it is
+rewritten. The exit code is non-zero when any archive fails.
+
+A bare `memex ingest` is an error that points at `memex update`; the old whole-`$HOME`
+sweep is `memex ingest --scan-home`.
+
 ## Layout
 
 The installed command is `memex`. The crate stays at `~/majestic`. Archives
@@ -70,6 +107,8 @@ majestic v1 files under `~/memex/**/*.archive` to `.majestic`. Optional:
 | Meta Download Your Information | zip or dir whose paths include `your_facebook_activity/` or `your_instagram_activity/`. Filename `facebook-{account}-*.zip` or `instagram-{account}-*.zip` sets the account, else `$USER`. Account names never come from an email address. Duplicate zip bytes in a group are skipped. | `social/meta/<account>.majestic` |
 | X account archive | zip or dir with `data/account.js` plus `data/tweet.js` or `data/tweets.js`. Account is `account.username`. Account names never come from an email address. Duplicate zip bytes in a group are skipped. | `social/x/<username>.majestic` |
 | Telegram Desktop JSON | `result.json` with `id`/`messages`/`name`/`type`, or `personal_information` plus `chats.list` (file, dir, or zip) | `social/telegram/<user>.majestic` |
+| Telegram Desktop HTML | `ChatExport_*` folder with `messages.html` (and `messages2.html`, ...) and no `result.json`. One chat per export, id `telegram-html:<chat name>`; two HTML exports of one chat merge by message id. Media is kept as `[media: ...]` lines. | `social/telegram/<user>.majestic` |
+| Signal backup export | `signal-export-*/main.jsonl` (Signal's JSONL backup frames). One conversation per chat with sender, time and body; polls, contacts and stickers kept as text lines and metadata. Each attachment becomes a searchable line `[attachment: NAME (TYPE, SIZE)]` on its message, with `attachment_files` metadata (file name, content type, size, sha256, file path, extracted text bytes). Files are found under the export's `files/<hex[0..2]>/<sha256>.<ext>` (sha256 = base64-decoded `plaintextHash`), or under a sibling `signal-export-*/files` when an export has no media of its own. Cheap text is indexed too, capped at 32 KB per file: plain text (`text/*`, `.txt`, `.md`, `.csv`, `.json`, ...), PDFs via `pdftotext` (first 30 pages, skipped if `pdftotext` is missing), and `.docx`. Images, audio and video are not OCR'd or transcribed; attachment bytes are not copied into the archive. Account is the export username without its `.NN` suffix. | `social/signal/<account>.majestic` |
 | grok-oss session JSONL | `chat_history.jsonl` (still needs flags) | `agents/grok-oss/<user>.majestic` |
 | grok-oss sqlite chats | `session_docs` table, or file named `session_search.sqlite` | `agents/grok-oss/<user>.majestic` |
 | Agent reports | directory ending in `.agents/reports` | `agents/reports/<user>.majestic` |
@@ -106,7 +145,7 @@ crate defaults. You do not have to create the file.
 `memex_dir`, and in `skip_directories` entries expands to `$HOME`. Nested
 environment keys use a double underscore after the `MEMEX_` prefix (for
 example `MEMEX_SEARCH__IGNORE_CASE`). `MEMEX_CONFIG` is the file path only; it
-is not a TOML key. `MEMEX_LOG` and `RUST_LOG` set the terminal tracing filter
+is not a TOML key. `MEMEX_LOG` and `RUST_LOG` set the terminal tracing filter (`MEMEX_LOG` is not read as a config key, so `MEMEX_LOG=debug` never breaks config loading)
 and are not figment overlays of `[log]`.
 
 Layers use [figment](https://docs.rs/figment) (accessed: 2026-08-27) with
@@ -131,13 +170,13 @@ path that is not machine-specific.
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `memex_dir` | `~/memex` | Archive directory. `--memex-dir` overrides it. Home scan does not walk this directory as a source. |
-| `scan.home_scan_max_depth` | `8` | Directory levels below `$HOME` for `memex ingest` with no paths. |
+| `scan.home_scan_max_depth` | `8` | Directory levels below `$HOME` for `memex ingest --scan-home`. |
 | `scan.skip_directories` | `[]` | Extra paths to skip on this machine (prefix match when absolute, consecutive path components when relative). |
 | `scan.skip_system_trash` | `true` | Skip XDG Trash, directory name `.Trash`, and names that start with `.Trash-`. Does not skip all of `/tmp`. |
-| `search.ignore_case` | `false` | Case insensitive (`-i`). |
+| `search.ignore_case` | `true` | Ignore letter case. `-c` / `--case-sensitive` turns it off for one search. |
 | `search.fixed_strings` | `false` | Phrase or literal (`-F`). |
 | `search.word_regexp` | `false` | Whole word (`-w`). |
-| `search.max_count` | `100` | Snippet groups printed (`-m` / `--max-count`). `0` means no cap. |
+| `search.max_count` | `25` | Results printed (`-n` / `--limit` / `-m` / `--max-count`). `0` means no cap. |
 | `search.format` | `human` | Search report on stdout (`human`, `json`, or `toon`). Status stays on stderr. |
 | `search.archive` | unset | One archive path. Unset means every archive under the data directory. |
 | `ingest.output` | unset | Output archive (`-o`). Unset means infer or home scan. |
@@ -198,8 +237,9 @@ subcommand so `ingest` / `mcp` / `serve` stay unambiguous.
 
 ### ingest
 
-`memex ingest` with no paths scans `$HOME` for known export shapes only (the
-table above), including `.zip` files whose central directory lists those names.
+`memex ingest` needs one or more paths; with none it exits with an error that
+points at `memex update`. `memex ingest --scan-home` scans `$HOME` for known export
+shapes only (the table above), including `.zip` files whose central directory lists those names.
 It does not extract zips to disk. It does not ingest arbitrary markdown trees.
 `--service` and `--account` override on explicit paths. `-o` still wins on
 explicit paths. Home scan always infers per source. Pass explicit paths to
@@ -224,6 +264,9 @@ ChatGPT, Grok, or Telegram export payload keep one copy (source dumps stay on
 disk). A folder named `ChatExport_*` with `result.json` is Telegram. It is
 never treated as a Grok export.
 
+Re-ingesting a path already in an archive's manifest merges into its existing
+manifest entry instead of adding another one.
+
 Telegram `memex ingest` stats print export dumps (how many `result.json` files
 were ingested) and unique chats (same chat id and the same bytes stay one row
 when overlapping dumps share a chat). Other services print unique conversations
@@ -231,13 +274,17 @@ the same way.
 
 ```bash
 just install
-memex ingest
+memex update --dry-run
+memex update
+memex ingest --scan-home
 memex ingest /path/to/dump
 memex ingest --account personal /path/to/dump
 memex ingest ~/.agents/reports
 memex ingest "/path/to/Obsidian Vault"
 memex ingest ~/.grok/sessions/session_search.sqlite
 memex ingest /path/to/ChatExport_synth/result.json
+memex ingest /path/to/ChatExport_html_synth
+memex ingest ~/Downloads/signal-export-2026-12-15-18-11-19
 memex ingest /path/to/facebook-synthuser-2026-01-01-aaaa.zip
 memex ingest /path/to/twitter-2026-01-01-aaaa.zip
 ```
@@ -250,9 +297,25 @@ Session JSONL still needs `--service` and `--account`, or `-o`.
 searches every `*.majestic` under `$HOME/memex`, plus older `*.archive` files
 when there is no sibling `.majestic` with the same stem. A systemwide search
 lists paths, maps all listed archives and holds those maps, compiles PCRE2
-once, then runs PCRE2 on each packed span of already-mapped text with
-`min(file count, available parallelism)` workers. It does not walk `$HOME`
-for live export dumps. Ingest owns discovery (`memex ingest` with no paths). It does not map
+once, then runs PCRE2 on each packed span of already-mapped text. Archives are
+searched in parallel, and a large archive is split into span chunks that are
+also searched in parallel. Search does not bytecheck the whole rkyv payload of
+every archive (that cost about 0.4 s per GB); archives with hits are validated
+when their payload is read. Each packed span gets one cheap PCRE2 `is_match`
+first; only spans that can match pay for the line searcher (its per-span setup
+was 2 s on the 414k spans of an X archive).
+Archives are opened and searched in parallel on one worker pool (all cores, or
+\`MAJESTIC_SEARCH_THREADS=N\`; 1 is fully serial, and results are identical for
+any count). For queries of two or more terms, and for case-sensitive
+single terms, an aho-corasick SIMD pass over the text first marks the spans
+that contain a query literal, so the rest never reach PCRE2. A single
+case-insensitive term and any \`/regex/\` skip it (PCRE2's JIT is faster
+there). \`MAJESTIC_PREFILTER=0|1\` forces it off or on for profiling; hits never
+change. The full rkyv payload check (0.4 s/GB) runs once per file version:
+a pass is stamped in \`.NAME.majestic.validated\` beside the archive, keyed by
+device, inode, size, mtime and ctime, so any write forces a new check
+(\`MAJESTIC_FULL_BYTECHECK=1\` ignores stamps). It does not walk `$HOME` for live export dumps.
+Ingest owns discovery (`memex update`). It does not map
 `.zst` files into memory. Search uses PCRE2 always (`grep-searcher` /
 `grep-pcre2`, same engine as `rg -P`). AND any order uses PCRE2 lookaheads
 on one packed span (one title or one message). Both words must appear in
@@ -265,12 +328,20 @@ sentence are one snippet and two occurrence rows. Two different bodies stay two
 snippet blocks. MCP, ACP, HTTP, and TOON use the same `occurrences` array.
 Many PCRE2 matches in one packed message print once. Duplicate packed
 copies of the same body in one conversation print once. Default print
-cap is 100 snippet groups (`--max-count`, `search.max_count`;
-`0` means no cap).
+cap is 25 results (`-n`, `--limit`, `-m`, `--max-count`, `search.max_count`;
+`0` means no cap). `--newest` sorts by date, newest first.
+
+Human output prints, per result, the archive, the message date in local time,
+the chat or note title, the sender when known, and a one-line snippet, then a
+footer with the result count, archive count and time. An identical body in
+several places prints once with a count of the other places.
 
 `--service` and `--account` together, or an explicit archive path, search one
-file and do not scan home. Search matches letter case unless you pass `-i`,
-which is case insensitive (Unicode). A pattern that is not slash-wrapped is
+file and do not scan home. `--service` or `--account` alone filters the archive
+list. `-s SOURCE` (comma-separated or repeated) limits the search to some
+sources; see Everyday use. Search ignores letter case by default (Unicode);
+`-c` / `--case-sensitive` matches exact case. `-i` is still accepted. A missing
+archive, an unknown source, and a bad regex each exit 1 with a one-line error. A pattern that is not slash-wrapped is
 a human query. `/regex/flags` is PCRE2. `-F` / `--fixed-strings` is a phrase
 or literal string. `-w` / `--word-regexp` is whole word. Without `-w`, a match
 may sit inside a stored word.
@@ -281,15 +352,16 @@ only. There is no PCRE1 and no rust-regex fallback. Human `OR` and `|` are OR.
 Human `AND` (and implicit AND of bare words) compiles to lookaheads and
 matches only when both words sit in the same title or the same message.
 Double quotes mark a contiguous phrase. `--format human` (default), `json`,
-or `toon` writes the report on stdout. Status (searching N archives, then
-searching k/N path and a running unique-hit count) goes to stderr.
+or `toon` writes the report on stdout. Per-archive progress is DEBUG on stderr
+(`MEMEX_LOG=debug`). A human AND compiles to `(?m:^)(?=.*a)(?=.*b)`: the line
+anchor keeps long messages from costing quadratic time.
 
 | Want | Pattern |
 | --- | --- |
 | OR | `lizard OR catfooding` or `lizard\|catfooding` |
 | AND any order | `lizard AND the` |
 | Phrase | `"hello world"` or `-F 'hello world'` |
-| Case insensitive | `-i` or `/Catfooding/i` |
+| Letter case | ignored by default; `-c` for exact case; `/Catfooding/i` in regex mode |
 | Whole word | `-w` |
 | Regex | `/<regex>/` flags: `i`, `g` (all matches; already unique by message), `m`, `s`, `x` |
 | PCRE2 AND | `/(?=.*lizard)(?=.*the)/` |
@@ -302,7 +374,10 @@ memex` after `just man`, or `man -l man/memex.1` from this crate.
 ```bash
 just install
 memex search PATTERN
-memex search -i catfooding
+memex search -s signal,telegram PATTERN
+memex search -s obsidian/AlphaNotes PATTERN
+memex search -n 0 --newest PATTERN
+memex search -c Catfooding
 memex search -F 'C.tfooding'
 memex search -w food
 memex search 'lizard AND the'
@@ -315,11 +390,15 @@ memex search --service agents/grok --account <xUsername> PATTERN
 
 ### stats
 
-`memex stats` needs `--service` and `--account`, or an explicit archive path.
-There is no silent default of `~/memex/archive.majestic`. The command prints
-counts. It does not print auth key values.
+`memex stats` with no arguments prints one line per archive (conversations,
+export dumps, size, last update) and a total; a folder with more than 20
+archives is one summed line. `-s SOURCE` narrows it. With `--service` and
+`--account`, or an archive path, it prints that archive's counts. A missing
+archive is `archive not found: PATH`. It does not print auth key values.
 
 ```bash
+memex stats
+memex stats -s social
 memex stats --service agents/grok --account <xUsername>
 memex stats /path/to/file.majestic
 ```

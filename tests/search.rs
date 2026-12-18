@@ -36,8 +36,8 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
-fn operator_memex() -> &'static Path {
-    Path::new("/home/hunter/memex")
+fn operator_memex() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").expect("HOME is set")).join("memex")
 }
 
 fn memex_dir(home: &Path) -> PathBuf {
@@ -114,7 +114,7 @@ fn assert_operator_memex_untouched(before: Option<(std::time::SystemTime, u64)>)
         None => {
             assert!(
                 !operator_leftover_archive().exists(),
-                "search must not write /home/hunter/memex/archive.majestic"
+                "search must not write ~/memex/archive.majestic"
             );
         }
     }
@@ -542,7 +542,7 @@ fn search_all_archives_in_fake_home_hits_both() {
         groups
             .iter()
             .all(|(path, _)| !path.starts_with(operator_memex())),
-        "search must not open archives under /home/hunter/memex"
+        "search must not open archives under ~/memex"
     );
 
     let mut printed = Vec::new();

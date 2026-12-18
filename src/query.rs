@@ -300,9 +300,13 @@ fn parse_and(tokens: &[Token]) -> Result<String, Error> {
     match terms.len() {
         0 => Err(Error::EmptyPattern),
         1 => Ok(terms.remove(0)),
-        _ => Ok(terms
-            .into_iter()
-            .map(|term| format!("(?=.*{term})"))
+        // The anchor matters for speed: without it PCRE2 tries the lookaheads
+        // at every byte, and each one rescans the rest of the line, so a long
+        // message costs quadratic time (a 900 MB archive took 50 s, 1.3 s with
+        // the anchor). A match at a line start is the same hit: the first
+        // offset where both terms follow is always the line start.
+        _ => Ok(std::iter::once("(?m:^)".to_owned())
+            .chain(terms.into_iter().map(|term| format!("(?=.*{term})")))
             .collect()),
     }
 }
@@ -343,6 +347,97 @@ pub fn escape_pcre2(text: &str) -> String {
     out
 }
 
+/// Plain strings for a human or `-F` query such that every match contains
+/// at least one of them (each OR alternative and each AND term is a literal).
+/// Search uses them as a SIMD prefilter before PCRE2. `None` for slash
+/// regexes, multi-line literals, or input the human parser would reject.
+pub fn literal_terms(pattern: &str, flags: SearchFlags) -> Option<Vec<String>> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if flags.fixed_strings {
+        return (!trimmed.contains('\n')).then(|| vec![trimmed.to_owned()]);
+    }
+    if parse_slash_regex(trimmed).is_some() {
+        return None;
+    }
+    let mut terms = Vec::new();
+    let mut rest = trimmed;
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(stripped) = rest.strip_prefix('"') {
+            let end = stripped.find('"')?;
+            let phrase = &stripped[..end];
+            if phrase.is_empty() {
+                return None;
+            }
+            terms.push(phrase.to_owned());
+            rest = &stripped[end + 1..];
+            continue;
+        }
+        let len = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        let raw = &rest[..len];
+        rest = &rest[len..];
+        if raw.eq_ignore_ascii_case("AND") || raw.eq_ignore_ascii_case("OR") || raw == "|" {
+            continue;
+        }
+        for part in raw.split('|') {
+            if part.is_empty()
+                || part.eq_ignore_ascii_case("AND")
+                || part.eq_ignore_ascii_case("OR")
+            {
+                return None;
+            }
+            terms.push(part.to_owned());
+        }
+    }
+    (!terms.is_empty()).then_some(terms)
+}
+
+#[cfg(test)]
+mod literal_terms_tests {
+    use super::*;
+
+    fn flags(fixed: bool) -> SearchFlags {
+        SearchFlags {
+            fixed_strings: fixed,
+            ..SearchFlags::default()
+        }
+    }
+
+    #[test]
+    fn human_terms_phrases_and_alternatives_are_literals() {
+        assert_eq!(
+            literal_terms("bitcoin AND mining", flags(false)),
+            Some(vec!["bitcoin".to_owned(), "mining".to_owned()])
+        );
+        assert_eq!(
+            literal_terms(r#""proof of work" OR pow|hash.rate"#, flags(false)),
+            Some(vec![
+                "proof of work".to_owned(),
+                "pow".to_owned(),
+                "hash.rate".to_owned()
+            ])
+        );
+        assert_eq!(
+            literal_terms("  a.b*c  ", flags(true)),
+            Some(vec!["a.b*c".to_owned()])
+        );
+    }
+
+    #[test]
+    fn regexes_and_bad_input_have_no_prefilter() {
+        assert_eq!(literal_terms("/bit.*coin/i", flags(false)), None);
+        assert_eq!(literal_terms("\"unclosed", flags(false)), None);
+        assert_eq!(literal_terms("a||b", flags(false)), None);
+        assert_eq!(literal_terms("line one\nline two", flags(true)), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -360,13 +455,13 @@ mod tests {
             "human AND must compile to lookaheads, got {:?}",
             query.pattern
         );
-        assert_eq!(query.pattern, "(?=.*lizard)(?=.*the)");
+        assert_eq!(query.pattern, "(?m:^)(?=.*lizard)(?=.*the)");
     }
 
     #[test]
     fn human_implicit_and_joins_bare_words() {
         let query = compile_query("lizard the", flags()).expect("implicit AND");
-        assert_eq!(query.pattern, "(?=.*lizard)(?=.*the)");
+        assert_eq!(query.pattern, "(?m:^)(?=.*lizard)(?=.*the)");
         assert_eq!(query.kind, QueryKind::Human);
     }
 
@@ -438,7 +533,7 @@ mod tests {
     #[test]
     fn and_binds_tighter_than_or() {
         let query = compile_query("a OR b AND c", flags()).expect("precedence");
-        assert_eq!(query.pattern, "a|(?=.*b)(?=.*c)");
+        assert_eq!(query.pattern, "a|(?m:^)(?=.*b)(?=.*c)");
     }
 
     #[test]

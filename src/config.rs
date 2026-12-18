@@ -98,8 +98,8 @@ pub struct ScanConfig {
 /// Durable `memex search` flags. The pattern itself is not stored.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchConfig {
-    /// Case insensitive (`-i`). Default false.
-    #[serde(default)]
+    /// Case insensitive. Default true (`--case-sensitive` turns it off).
+    #[serde(default = "default_true")]
     pub ignore_case: bool,
     /// Phrase or literal (`-F`). Default false.
     #[serde(default)]
@@ -110,7 +110,7 @@ pub struct SearchConfig {
     /// One archive path. `None` means every archive under `memex_dir`.
     #[serde(default)]
     pub archive: Option<PathBuf>,
-    /// Snippet groups printed. `0` means no cap. Default 100.
+    /// Results printed. `0` means no cap. Default 25.
     #[serde(default = "default_search_max_count")]
     pub max_count: usize,
     /// Search report encoding. Default `human`. Stdout is the report.
@@ -333,7 +333,7 @@ impl Default for LogConfig {
 impl Default for SearchConfig {
     fn default() -> Self {
         Self {
-            ignore_case: false,
+            ignore_case: true,
             fixed_strings: false,
             word_regexp: false,
             archive: None,
@@ -380,7 +380,7 @@ impl Config {
         }
     }
 
-    /// Load from `MEMEX_CONFIG` or the XDG file, then `MEMEX_*` env (not `MEMEX_CONFIG`).
+    /// Load from `MEMEX_CONFIG` or the XDG file, then `MEMEX_*` env (not `MEMEX_CONFIG` or `MEMEX_LOG`).
     pub fn load() -> Result<Self, Error> {
         let path = config_file_path();
         let home = std::env::var_os("HOME")
@@ -398,7 +398,11 @@ impl Config {
         let mut figment =
             Figment::from(Serialized::defaults(Self::crate_defaults())).merge(Toml::file(path));
         if env {
-            figment = figment.merge(Env::prefixed("MEMEX_").ignore(&["CONFIG"]).split("__"));
+            figment = figment.merge(
+                Env::prefixed("MEMEX_")
+                    .ignore(&["CONFIG", "LOG"])
+                    .split("__"),
+            );
         }
         let mut config: Self = figment
             .extract()

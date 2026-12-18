@@ -38,7 +38,7 @@ fn missing_config_file_uses_defaults() {
         "crate default skips system trash"
     );
     assert_eq!(cfg.scan.home_scan_max_depth, HOME_SCAN_MAX_DEPTH);
-    assert!(!cfg.search.ignore_case);
+    assert!(cfg.search.ignore_case, "search ignores case by default");
     assert!(!cfg.search.fixed_strings);
     assert!(!cfg.search.word_regexp);
     assert_eq!(cfg.search.max_count, majestic::DEFAULT_SEARCH_MAX_COUNT);
