@@ -17,7 +17,7 @@ use majestic::schema::JsonAtom;
 use majestic::{resolve_ingest_archive, search};
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures")
 }
 
 fn test_dir(name: &str) -> PathBuf {

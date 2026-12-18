@@ -7,7 +7,7 @@ use majestic::rpc::LOCAL_FUNCTION_METHODS;
 
 #[test]
 fn acp_methods_match_documented_local_functions() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("docs/local-functions.md");
+    let path = PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("docs/local-functions.md");
     let doc =
         fs::read_to_string(&path).unwrap_or_else(|err| panic!("read {}: {err}", path.display()));
     let documented = methods_listed_in_doc(&doc);

@@ -1056,15 +1056,58 @@ mod text_page_tests {
         dir
     }
 
-    fn fixture() -> PathBuf {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-export.json")
+    /// Same synthetic export as `tests/fixtures/tiny-export.json`, written inline so
+    /// these unit tests also run from the published crate, which ships no fixtures.
+    fn fixture(dir: &Path) -> PathBuf {
+        let path = dir.join("tiny-export.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "conversations": [
+    {
+      "conversation": {
+        "id": "synthetic-conversation-1",
+        "title": "Synthetic lossless fixture",
+        "create_time": "2026-08-01T12:00:00.000Z",
+        "modify_time": "2026-08-01T13:00:00.000Z",
+        "starred": false,
+        "temporary": false,
+        "picky_gate": true
+      },
+      "responses": [
+        {
+          "response": {
+            "_id": "synthetic-response-1",
+            "conversation_id": "synthetic-conversation-1",
+            "create_time": {
+              "$date": {
+                "$numberLong": "1234567890123"
+              }
+            },
+            "message": "Catfooding the synthetic fixture.",
+            "sender": "assistant",
+            "model": "synthetic-model"
+          },
+          "share_link": null
+        }
+      ]
+    }
+  ],
+  "media_posts": [],
+  "projects": [],
+  "tasks": []
+}
+"#,
+        )
+        .expect("write inline fixture");
+        path
     }
 
     #[test]
     fn new_archive_text_starts_on_two_mebibyte_file_offset() {
         let dir = scratch("aligned");
         let path = dir.join("archive.majestic");
-        crate::ingest::ingest(&path, &[fixture()]).expect("ingest fixture");
+        crate::ingest::ingest(&path, &[fixture(&dir)]).expect("ingest fixture");
         let archive = Archive::open(&path).expect("mmap open");
         assert_eq!(
             archive.text_file_offset() % TEXT_PAGE_BYTES as u64,
@@ -1083,7 +1126,7 @@ mod text_page_tests {
     fn short_unaligned_text_offset_still_searches() {
         let dir = scratch("unaligned");
         let padded = dir.join("padded.majestic");
-        crate::ingest::ingest(&padded, &[fixture()]).expect("ingest fixture");
+        crate::ingest::ingest(&padded, &[fixture(&dir)]).expect("ingest fixture");
         let archive = Archive::open(&padded).expect("open padded");
         let root = archive.deserialize_root().expect("root");
         let text = archive.text().expect("text").as_bytes().to_vec();
@@ -1127,7 +1170,7 @@ mod text_page_tests {
         let _reset = ResetForce;
         let dir = scratch("force-collapse");
         let path = dir.join("archive.majestic");
-        crate::ingest::ingest(&path, &[fixture()]).expect("ingest fixture");
+        crate::ingest::ingest(&path, &[fixture(&dir)]).expect("ingest fixture");
         FORCE_COLLAPSE_ERRNO.with(|cell| cell.set(Some(libc::EINVAL)));
         Archive::open(&path).expect("forced MADV_COLLAPSE errno must not abort Archive::open");
         let _ = std::fs::remove_dir_all(&dir);

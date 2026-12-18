@@ -1,0 +1,99 @@
+# Integration and CLI tests for majestic. Never published: the root crate excludes
+# `tests/**`, and this member is `publish = false`.
+[package]
+name = "majestic-tests"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+autotests = false
+autobins = false
+
+[[test]]
+name = "acp"
+path = "acp.rs"
+
+[[test]]
+name = "cli"
+path = "cli.rs"
+
+[[test]]
+name = "config"
+path = "config.rs"
+
+[[test]]
+name = "default_path"
+path = "default_path.rs"
+
+[[test]]
+name = "http"
+path = "http.rs"
+
+[[test]]
+name = "ingest_archive"
+path = "ingest_archive.rs"
+
+[[test]]
+name = "ingest_chatgpt"
+path = "ingest_chatgpt.rs"
+
+[[test]]
+name = "ingest_facebook"
+path = "ingest_facebook.rs"
+
+[[test]]
+name = "ingest_local"
+path = "ingest_local.rs"
+
+[[test]]
+name = "ingest_signal"
+path = "ingest_signal.rs"
+
+[[test]]
+name = "ingest_story_cards"
+path = "ingest_story_cards.rs"
+
+[[test]]
+name = "ingest_telegram_html"
+path = "ingest_telegram_html.rs"
+
+[[test]]
+name = "ingest_x"
+path = "ingest_x.rs"
+
+[[test]]
+name = "lossless"
+path = "lossless.rs"
+
+[[test]]
+name = "manifest_dedupe"
+path = "manifest_dedupe.rs"
+
+[[test]]
+name = "mcp"
+path = "mcp.rs"
+
+[[test]]
+name = "search"
+path = "search.rs"
+
+[[test]]
+name = "search_perf"
+path = "search_perf.rs"
+
+[[test]]
+name = "update"
+path = "update.rs"
+
+[[test]]
+name = "zstd_file"
+path = "zstd_file.rs"
+
+[dev-dependencies]
+majestic = { path = ".." }
+axum = "0.8"
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tower = { version = "0.5", features = ["util"] }
+zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }

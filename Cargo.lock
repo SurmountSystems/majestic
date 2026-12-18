@@ -876,12 +876,24 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "toon-format",
- "tower",
  "tracing",
  "tracing-journald",
  "tracing-subscriber",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "majestic-tests"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "majestic",
+ "rusqlite",
+ "serde_json",
+ "tokio",
+ "tower",
+ "zip",
 ]
 
 [[package]]

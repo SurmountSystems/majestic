@@ -12,8 +12,8 @@ default:
 # Format-check, clippy, nextest. Does not install.
 check:
     cd {{ justfile_directory() }} && {{ cargo }} fmt --all -- --check
-    cd {{ justfile_directory() }} && {{ cargo }} clippy --all-targets -- -D warnings
-    cd {{ justfile_directory() }} && {{ cargo }} nextest run
+    cd {{ justfile_directory() }} && {{ cargo }} clippy --workspace --all-targets -- -D warnings
+    cd {{ justfile_directory() }} && {{ cargo }} nextest run --workspace
 
 # Runs `just check`, then cargo install a stripped `memex` into ~/.local/bin, then man pages.
 install:

@@ -1,3 +1,8 @@
+# Integration tests live in the `tests/` workspace member (publish = false), so the
+# published crate carries no test files or fixtures and packaging prints no warnings.
+[workspace]
+members = [".", "tests"]
+
 [package]
 name = "majestic"
 version = "0.2.0"
@@ -15,6 +20,7 @@ keywords = ["memex", "archive", "search", "mmap", "rkyv"]
 categories = ["command-line-utilities", "encoding", "filesystem"]
 publish = true
 autobins = false
+autotests = false
 default-run = "memex"
 
 [[bin]]
@@ -59,10 +65,6 @@ zstd = { version = "0.14", features = ["zdict_builder"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-[dev-dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
-tower = { version = "0.5", features = ["util"] }
-zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 
 [profile.release]
 lto = true

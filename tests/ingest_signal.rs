@@ -7,7 +7,7 @@ use majestic::ingest::ingest;
 use majestic::{Archive, SearchFlags, infer_ingest_scope, search_query};
 
 fn fixture(name: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR"))
         .join("tests/fixtures/tiny-signal")
         .join(name)
 }

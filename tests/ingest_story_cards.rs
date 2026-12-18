@@ -10,7 +10,7 @@ use majestic::schema::JsonAtom;
 use majestic::{list_memex_archives, scoped_archive_path, search, search_all_archives};
 
 fn fixtures() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures")
 }
 
 fn test_dir(name: &str) -> PathBuf {

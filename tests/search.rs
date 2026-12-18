@@ -11,11 +11,11 @@ use majestic::{
 };
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-export.json")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-export.json")
 }
 
 fn telegram_fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-telegram/result.json")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-telegram/result.json")
 }
 
 fn copy_telegram_export(home: &Path, export_dir_name: &str) -> PathBuf {

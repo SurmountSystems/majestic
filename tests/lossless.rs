@@ -5,7 +5,7 @@ use majestic::schema::{BackendExport, JsonAtom, Timestamp};
 use serde_json::Value;
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-export.json")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-export.json")
 }
 
 fn load_export() -> BackendExport {

@@ -11,8 +11,21 @@ fn fake_home(label: &str) -> PathBuf {
     home
 }
 
+/// The `memex` binary built next to the test profile directory. These tests are a
+/// separate workspace member, so `CARGO_BIN_EXE_memex` is not set for them.
+fn memex_bin() -> PathBuf {
+    let exe = std::env::current_exe().expect("test executable path");
+    for dir in exe.ancestors().skip(1) {
+        let candidate = dir.join(format!("memex{}", std::env::consts::EXE_SUFFIX));
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    panic!("memex binary not found above {}", exe.display());
+}
+
 fn memex(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_memex"))
+    Command::new(memex_bin())
         .args(args)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
@@ -31,7 +44,7 @@ fn stderr(output: &Output) -> String {
 }
 
 fn signal_fixture() -> String {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR"))
         .join("tests/fixtures/tiny-signal/signal-export-2026-01-01-00-00-00")
         .display()
         .to_string()

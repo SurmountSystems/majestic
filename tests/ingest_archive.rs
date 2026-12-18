@@ -51,7 +51,7 @@ fn conversation_json(
 }
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-export.json")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-export.json")
 }
 
 fn test_dir(name: &str) -> PathBuf {
@@ -233,7 +233,7 @@ fn true_duplicate_skips_second_body() {
 
 #[test]
 fn bao_tree_not_sha2() {
-    let cargo = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+    let cargo = include_str!(concat!(env!("MAJESTIC_WORKSPACE_DIR"), "/Cargo.toml"));
     assert!(
         cargo.contains("bao-tree"),
         "bao-tree must be a direct crates.io dependency"
@@ -438,7 +438,8 @@ fn same_asset_uuid_different_bytes_are_not_merged() {
 #[test]
 fn ingest_grok_oss_session_jsonl_keeps_unknown_keys() {
     let dir = test_dir("grok-oss-jsonl");
-    let session_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-session");
+    let session_src =
+        PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-session");
     let session = dir.join("synthetic-session-1");
     fs::create_dir_all(&session).expect("session dir");
     fs::copy(
@@ -497,7 +498,8 @@ fn ingest_grok_oss_session_jsonl_keeps_unknown_keys() {
 #[test]
 fn ingest_session_dir_does_not_turn_updates_jsonl_into_responses() {
     let dir = test_dir("grok-oss-updates-jsonl");
-    let session_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-session");
+    let session_src =
+        PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-session");
     let session = dir.join("synthetic-session-1");
     fs::create_dir_all(&session).expect("session dir");
     fs::copy(
@@ -606,7 +608,7 @@ fn ingest_standalone_jsonl_keeps_the_file_as_conversation() {
 #[test]
 fn ingest_grok_dir_and_zip_of_same_backend_keep_one_export() {
     let root = test_dir("ingest-grok-dir-and-zip");
-    let backend = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+    let backend = PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join(
         "tests/fixtures/tiny-grok-export/ttl/30d/export_data/synth-user/prod-grok-backend.json",
     );
     let zip_path = root.join("tiny-grok.zip");

@@ -10,7 +10,7 @@ use majestic::update::{
 use majestic::{Archive, SearchFlags, search_query};
 
 fn manifest() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR"))
 }
 
 fn fake_home(label: &str) -> PathBuf {

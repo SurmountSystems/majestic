@@ -7,7 +7,7 @@ use majestic::{
 };
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-export.json")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-export.json")
 }
 
 fn operator_archive() -> PathBuf {
@@ -389,7 +389,7 @@ fn ingest_creates_service_account_parent_dirs() {
 }
 
 fn grok_export_fixture_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-grok-export")
+    PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-grok-export")
 }
 
 fn write_synth_grok_export(root: &Path, x_username: Option<&str>) {
@@ -526,7 +526,7 @@ fn infer_fails_without_username_or_flag() {
 #[test]
 fn infer_fails_for_session_jsonl_without_flags() {
     let home = std::env::temp_dir().join(format!("majestic-infer-session-{}", std::process::id()));
-    let session = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tiny-session");
+    let session = PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-session");
     let err = resolve_ingest_archive(&home, None, None, std::slice::from_ref(&session))
         .expect_err("session JSONL is not a Grok export dump");
     let text = err.to_string();
