@@ -5,17 +5,16 @@ members = [".", "tests"]
 
 [package]
 name = "majestic"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
-rust-version = "1.98"
+rust-version = "1.100"
 license = "Unlicense"
 description = "A personal memex with agentic support for lossless ingest, efficient encoding, and ripgrep-style search of account data exports"
 readme = "README.md"
 repository = "https://github.com/SurmountSystems/majestic"
-homepage = "https://github.com/SurmountSystems/majestic"
 documentation = "https://docs.rs/majestic"
 # Keep tests and fixtures out of the published crate.
-exclude = ["tests/**"]
+exclude = ["tests/**", ".github/**", ".config/**", ".cargo/**"]
 keywords = ["memex", "archive", "search", "mmap", "rkyv"]
 categories = ["command-line-utilities", "encoding", "filesystem"]
 publish = true

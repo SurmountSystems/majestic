@@ -39,10 +39,14 @@ Do not reimplement search or JSON ingest in a subagent.
    and two occurrence rows. Two different bodies stay two snippet blocks.
    One packed message is one hit even when PCRE2 matches it many times.
    Duplicate packed copies of the same body in one conversation print once.
-   Default print cap is 100 snippet groups (`--max-count`). Uses PCRE2 always (same
+   Default print cap is 25 snippet groups (`--max-count`). Search is case
+   insensitive by default; `-c` / `--case-sensitive` turns it off. Uses PCRE2 always (same
    engine as `rg -P`). Does not spawn `rg`.
    `--service`+`--account` or an archive path searches one file only.
-2. **Ingest** with no paths scans `$HOME` for known export shapes (Grok dump,
+2. **Ingest** needs one or more paths. A bare `memex ingest` is an error that
+   names `memex update` and `--scan-home`. Empty `ingest.inputs` in config is
+   not a home scan. The old whole-`$HOME` scan is
+   `memex ingest --scan-home`. That scan looks for known export shapes (Grok dump,
    ChatGPT zip or dir, Meta DYI `facebook-*.zip` / `instagram-*.zip` and
    `your_facebook_activity/` / `your_instagram_activity/` trees, X account archive zips and
    `data/account.js` trees, Telegram `result.json`, Obsidian,
@@ -53,7 +57,9 @@ Do not reimplement search or JSON ingest in a subagent.
    No symlinks. Home scan does not ingest arbitrary markdown trees. Does not walk `$HOME/memex` as a source. Home scan always infers
    per source; pass explicit paths to force `--service` / `--account`. `-o` with
    a scan is an error. With paths and no `--service` / `--account`, infer from
-   input shape (including markdown dirs). Session JSONL, story-card JSON arrays,
+   input shape (including markdown dirs). A grok-oss session directory that
+   contains `chat_history.jsonl`, or that file itself, infers `agents/grok-oss`
+   and process `$USER`, same as `session_search.sqlite`. Story-card JSON arrays
    and `characters/{id}.toml` still need those flags or `-o`. Home scan does not
    treat a random JSON array as story cards. YAML front matter stays leftover
    extra; search hits the body after the closing `---`. Do not ingest
@@ -86,8 +92,11 @@ just install   # in ~/majestic; just check, then cargo install + strip to ~/.loc
 # rename leftover v1 ~/memex/**/*.archive to .majestic, then optional:
 memex compress FILE.majestic   # writes FILE.majestic.zst (zstd, default level 3, compress.level); keeps FILE
 memex decompress FILE.majestic.zst   # writes FILE.majestic; keeps the .zst
-memex ingest   # no args: scan $HOME for known export shapes
-memex search -i catfooding   # every archive under memex_dir (default $HOME/memex)
+memex update --dry-run   # what a refresh would ingest
+memex update             # ingest new and changed sources
+memex ingest --scan-home # old whole-$HOME scan; prefer memex update
+memex search catfooding  # every archive under memex_dir (default $HOME/memex); case insensitive
+memex search -c Catfooding
 memex search -F 'C.tfooding'
 memex search -w food
 memex search 'lizard AND the'   # human AND: both words in the same title or message
@@ -120,7 +129,7 @@ Same engine as `rg -P` after compile. A pattern that is not slash-wrapped is a h
 | OR | `lizard OR catfooding` or `lizard\|catfooding` |
 | AND, any order | `lizard AND the` |
 | Phrase | `"hello world"` or `-F 'hello world'` |
-| Case insensitive | `-i` or `/Catfooding/i` |
+| Case insensitive | default; `-c` / `--case-sensitive` for exact case; `/Catfooding/i` in regex |
 | Whole word | `-w` |
 | Regex | `/<regex>/` flags: `i`, `g`, `m`, `s`, `x` |
 
@@ -130,7 +139,7 @@ Needs system `pcre2` (libpcre2; pacman/nix). Optional local speed on this Ryzen:
 
 ## Nix
 
-From `~/majestic`: `nix develop` is the flake shell (Rust 1.98.0, just,
+From `~/majestic`: `nix develop` is the flake shell (Rust 1.100.1, just,
 cargo-nextest, pkg-config, sqlite, pcre2). `nix build` produces `result/bin/memex`.
 Prefer `just install` for `~/.local/bin/memex`.
 
@@ -150,7 +159,8 @@ Search compiles a human query or `/regex/flags` (`ignore_case`, `fixed_strings`,
 body into one snippet plus an `occurrences` array. No pcre2
 flag. It does not spawn `rg`.
 `ingest` infers service and account from input shape when those fields are omitted.
-Empty `inputs` scans `$HOME` for known export shapes.
+Empty MCP, ACP, or HTTP `inputs` is an error, same as a bare `memex ingest`: it
+names `memex update` and `--scan-home`.
 
 ## MCP (HTTP)
 

@@ -10,7 +10,8 @@
 //!    `signal-export-*/main.jsonl`).
 //! 3. Every Obsidian vault (a folder with `.obsidian/`) and every `.agents/reports`
 //!    folder under `$HOME`, skipping caches, build trees, and test fixtures.
-//! 4. `~/.grok/sessions/session_search.sqlite` when it has a `session_docs` table.
+//! 4. `~/.grok/sessions/session_search.sqlite` when it has a `session_docs` table,
+//!    and directories under `~/.grok/sessions` that contain `chat_history.jsonl`.
 //!
 //! A source is ingested only when its archive is missing, the path is not in
 //! that archive's manifest yet, or a file under it is newer than the archive.
@@ -336,6 +337,16 @@ pub fn discover_known_sources(
     if ingest::is_home_scan_session_sqlite(&sessions) {
         candidates.push(sessions);
     }
+    let session_dirs = grok_oss_session_dirs(home);
+    if !session_dirs.is_empty() {
+        let account = ingest::process_user_account()?;
+        for path in session_dirs {
+            pinned
+                .entry(path.clone())
+                .or_insert_with(|| (crate::GROK_OSS_SERVICE.to_owned(), account.clone()));
+            candidates.push(path);
+        }
+    }
     candidates.extend(pinned.keys().cloned());
     candidates.sort();
     candidates.dedup();
@@ -392,6 +403,47 @@ pub fn discover_known_sources(
         ))
     });
     Ok(out)
+}
+
+/// Direct children of `home/.grok/sessions` that contain `chat_history.jsonl`.
+fn grok_oss_session_dirs(home: &Path) -> Vec<PathBuf> {
+    let root = home.join(".grok").join("sessions");
+    let entries = match fs::read_dir(&root) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(err) => {
+            crate::logging::log_io_on_walk(&root, &err);
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                crate::logging::log_io_on_walk(&root, &err);
+                continue;
+            }
+        };
+        let path = entry.path();
+        if is_vault_walk_skip(&path) {
+            continue;
+        }
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(err) => {
+                crate::logging::log_io_on_walk(&path, &err);
+                continue;
+            }
+        };
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        if path.join("chat_history.jsonl").is_file() {
+            out.push(path);
+        }
+    }
+    out
 }
 
 /// Service folder a failed path was meant for, so it can be reported.

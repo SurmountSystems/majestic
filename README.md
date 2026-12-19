@@ -109,7 +109,7 @@ majestic v1 files under `~/memex/**/*.archive` to `.majestic`. Optional:
 | Telegram Desktop JSON | `result.json` with `id`/`messages`/`name`/`type`, or `personal_information` plus `chats.list` (file, dir, or zip) | `social/telegram/<user>.majestic` |
 | Telegram Desktop HTML | `ChatExport_*` folder with `messages.html` (and `messages2.html`, ...) and no `result.json`. One chat per export, id `telegram-html:<chat name>`; two HTML exports of one chat merge by message id. Media is kept as `[media: ...]` lines. | `social/telegram/<user>.majestic` |
 | Signal backup export | `signal-export-*/main.jsonl` (Signal's JSONL backup frames). One conversation per chat with sender, time and body; polls, contacts and stickers kept as text lines and metadata. Each attachment becomes a searchable line `[attachment: NAME (TYPE, SIZE)]` on its message, with `attachment_files` metadata (file name, content type, size, sha256, file path, extracted text bytes). Files are found under the export's `files/<hex[0..2]>/<sha256>.<ext>` (sha256 = base64-decoded `plaintextHash`), or under a sibling `signal-export-*/files` when an export has no media of its own. Cheap text is indexed too, capped at 32 KB per file: plain text (`text/*`, `.txt`, `.md`, `.csv`, `.json`, ...), PDFs via `pdftotext` (first 30 pages, skipped if `pdftotext` is missing), and `.docx`. Images, audio and video are not OCR'd or transcribed; attachment bytes are not copied into the archive. Account is the export username without its `.NN` suffix. | `social/signal/<account>.majestic` |
-| grok-oss session JSONL | `chat_history.jsonl` (still needs flags) | `agents/grok-oss/<user>.majestic` |
+| grok-oss session JSONL | `chat_history.jsonl` (file or a directory that contains it) | `agents/grok-oss/<user>.majestic` |
 | grok-oss sqlite chats | `session_docs` table, or file named `session_search.sqlite` | `agents/grok-oss/<user>.majestic` |
 | Agent reports | directory ending in `.agents/reports` | `agents/reports/<user>.majestic` |
 | Obsidian vault | folder that contains `.obsidian/` | `notes/obsidian/<vault-dir-name>.majestic` |
@@ -180,7 +180,7 @@ path that is not machine-specific.
 | `search.format` | `human` | Search report on stdout (`human`, `json`, or `toon`). Status stays on stderr. |
 | `search.archive` | unset | One archive path. Unset means every archive under the data directory. |
 | `ingest.output` | unset | Output archive (`-o`). Unset means infer or home scan. |
-| `ingest.inputs` | `[]` | Input dumps. Empty means scan `$HOME`. |
+| `ingest.inputs` | `[]` | Input dumps. Empty CLI ingest is an error that names `memex update` and `--scan-home`. |
 | `scope.service` | unset | Folder under the memex directory (`agents/grok`). |
 | `scope.account` | unset | Username file stem. |
 | `stats.archive` | unset | Stats archive path. Unset means `--service` and `--account`, or an error. |
@@ -289,7 +289,10 @@ memex ingest /path/to/facebook-synthuser-2026-01-01-aaaa.zip
 memex ingest /path/to/twitter-2026-01-01-aaaa.zip
 ```
 
-Session JSONL still needs `--service` and `--account`, or `-o`.
+A grok-oss session directory that contains `chat_history.jsonl`, or that file
+itself, infers `agents/grok-oss` and process `$USER`, the same as
+`session_search.sqlite`. Story-card JSON and character TOML still need
+`--service` and `--account`, or `-o`.
 
 ### search
 
@@ -434,7 +437,10 @@ stderr. Full logs: `journalctl --user -t memex`. Host config: command `memex`,
 args `["mcp"]` (add `"--toon"` for TOON). Tools:
 `list_archives`, `search`, `stats`, `ingest`, `scoped_path`,
 `infer_grok_export`. Default `search` is every archive under `$HOME/memex`.
-Empty `ingest` inputs scan `$HOME` for known export shapes.
+Empty `ingest` inputs error the same way as a bare `memex ingest` (the
+message names `memex update` and `--scan-home`). Home scan is
+`memex ingest --scan-home` or `memex update`. Empty `ingest.inputs` in
+config is not a home scan.
 
 ### acp
 
@@ -487,7 +493,7 @@ memex bench-zstd --re-ingest
 
 ## Nix
 
-From `~/majestic`. Rust is pinned at 1.98.0 in `rust-toolchain.toml`.
+From `~/majestic`. Rust is pinned at 1.100.1 in `rust-toolchain.toml`.
 
 | Command | What it does |
 |---------|----------------|

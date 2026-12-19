@@ -1,6 +1,7 @@
 [toolchain]
 # Pin manually; bump one point at a time after a short soak.
-# Match fenix fromToolchainFile sha256 in flake.nix when changing channel.
-channel = "1.98.0"
+# Match the flake rust-manifest input (dated channel-rust-1.100.1.toml URL)
+# when changing channel, then run `nix flake update rust-manifest`.
+channel = "1.100.1"
 components = ["rustfmt", "clippy", "rust-src"]
 profile = "default"

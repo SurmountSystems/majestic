@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use majestic::ingest::ingest;
 use majestic::{
-    infer_grok_export_scope, list_memex_archives, resolve_ingest_archive, scoped_archive_path,
+    infer_grok_export_scope, infer_ingest_scope, list_memex_archives, resolve_ingest_archive,
+    scoped_archive_path,
 };
 
 fn fixture_path() -> PathBuf {
@@ -524,16 +525,20 @@ fn infer_fails_without_username_or_flag() {
 }
 
 #[test]
-fn infer_fails_for_session_jsonl_without_flags() {
-    let home = std::env::temp_dir().join(format!("majestic-infer-session-{}", std::process::id()));
+fn infer_session_jsonl_as_agents_grok_oss_using_process_user() {
     let session = PathBuf::from(env!("MAJESTIC_WORKSPACE_DIR")).join("tests/fixtures/tiny-session");
-    let err = resolve_ingest_archive(&home, None, None, std::slice::from_ref(&session))
-        .expect_err("session JSONL is not a Grok export dump");
-    let text = err.to_string();
-    assert!(
-        text.contains("--service") || text.contains("--account") || text.contains("-o"),
-        "non-Grok input without flags must ask for --service/--account or -o, got {text}"
-    );
+    let scope = infer_ingest_scope(&session).expect("session JSONL infers like sqlite");
+    assert_eq!(scope.service, "agents/grok-oss");
+    let process_user = std::env::var("USER")
+        .ok()
+        .filter(|user| !user.is_empty())
+        .or_else(|| {
+            std::env::var("USERNAME")
+                .ok()
+                .filter(|user| !user.is_empty())
+        })
+        .expect("USER or USERNAME must be set for process-account inference");
+    assert_eq!(scope.account, process_user);
 }
 
 #[test]

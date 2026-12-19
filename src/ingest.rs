@@ -1,8 +1,8 @@
 //! Stream Grok export JSON, Telegram Desktop `result.json`, ChatGPT
 //! `conversations-*.json`, Facebook DYI (`your_facebook_activity/`), X
 //! account archives (`data/account.js` plus tweets), zip sources (no extract),
-//! markdown, story-card JSON arrays, character TOML, and grok-oss sqlite into
-//! an archive.
+//! markdown, story-card JSON arrays, character TOML, grok-oss session JSONL,
+//! and grok-oss sqlite into an archive.
 //!
 //! The backend file is not parsed as a `serde_json::Value` document. Top-level
 //! keys are visited in order. Each `{conversation, responses}` object is
@@ -11,15 +11,18 @@
 //! hash: the same chat id with different bytes stays two encodings. grok-oss
 //! session JSONL (`chat_history.jsonl` as chat turns; other session `*.jsonl`
 //! as leftover JSON on the export) maps into the same conversation records;
-//! unknown keys stay in leftover maps. Markdown files and `session_docs`
+//! unknown keys stay in leftover maps. A `chat_history.jsonl` file or a
+//! directory that contains that file infers `agents/grok-oss` and process
+//! `$USER`, like session_docs sqlite. Markdown files and `session_docs`
 //! sqlite rows use the same conversation records. Asset `content` files are
 //! hashed with the same BaoTree hasher. Two files are the same only when those
 //! roots match. Matching bytes keep one catalog row, one stored body, and
 //! provenance. File bodies live in the bao blob (`blob_off` / `blob_len`). Do
-//! not store a hash field on leftover maps. `memex ingest` with no paths walks
-//! `$HOME` for known export shapes only (max [`HOME_SCAN_MAX_DEPTH`] directory
-//! levels, or `scan.home_scan_max_depth`, no symlinks). Home scan skips system
-//! trash when [`crate::config::ScanConfig::skip_system_trash`] and extra
+//! not store a hash field on leftover maps. `memex ingest` needs one or more
+//! paths, or `--scan-home`. `--scan-home` walks `$HOME` for known export
+//! shapes only (max [`HOME_SCAN_MAX_DEPTH`] directory levels, or
+//! `scan.home_scan_max_depth`, no symlinks). Home scan skips system trash when
+//! [`crate::config::ScanConfig::skip_system_trash`] and extra
 //! [`crate::config::ScanConfig::skip_directories`]. Crate defaults do not skip
 //! `~/.agents/trash`.
 
@@ -81,7 +84,7 @@ const SESSION_SEARCH_SQLITE_NAME: &str = "session_search.sqlite";
 const GROK_OSS_DB_NAME: &str = "grok_oss.db";
 const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 const WALK_DEPTH: u32 = 8;
-/// Directory levels below `$HOME` for `memex ingest` with no input paths.
+/// Directory levels below `$HOME` for `memex ingest --scan-home`.
 pub const HOME_SCAN_MAX_DEPTH: u32 = 8;
 /// Conversations parsed from JSON, then identity-hashed with Rayon.
 const CONVERSATION_IDENTITY_BATCH: usize = 128;
@@ -2019,10 +2022,12 @@ pub fn infer_grok_export_scope(input: &Path) -> Result<InferredScope, Error> {
 /// Detection order: ChatGPT zip or dir, Facebook DYI zip or
 /// `your_facebook_activity/` tree, X account archive zip or dir, official
 /// Grok dump (file, dir, or zip), Telegram `result.json` (file, dir, or zip),
-/// Obsidian (`.obsidian/`), session_docs sqlite, `.agents/reports`, markdown
-/// tree. A dump directory that is not itself a known root still infers from
-/// nested known export shapes (the same walk as explicit ingest). Session
-/// JSONL, story-card JSON arrays, and character TOML still need flags.
+/// Obsidian (`.obsidian/`), session_docs sqlite, grok-oss session JSONL
+/// (`chat_history.jsonl` or a directory that contains that file),
+/// `.agents/reports`, markdown tree. A dump directory that is not itself a
+/// known root still infers from nested known export shapes (the same walk as
+/// explicit ingest). Story-card JSON arrays and character TOML still need
+/// flags.
 pub fn infer_ingest_scope(input: &Path) -> Result<InferredScope, Error> {
     infer_ingest_scope_in(input, Path::new(""), &Config::crate_defaults())
 }
@@ -2085,6 +2090,14 @@ fn infer_ingest_scope_at_path(
             account: process_user_account()?,
         });
     }
+    if (input.is_file() && is_chat_history_file(input))
+        || (input.is_dir() && session_chat_history(input).is_some())
+    {
+        return Ok(InferredScope {
+            service: GROK_OSS_SERVICE.to_owned(),
+            account: process_user_account()?,
+        });
+    }
     if input.is_dir() && is_agents_reports_dir(input) {
         return Ok(InferredScope {
             service: REPORTS_SERVICE.to_owned(),
@@ -2105,7 +2118,8 @@ fn infer_ingest_scope_at_path(
 /// Honors [`crate::config::ScanConfig::skip_directories`]. A skipped Grok
 /// tree does not force [`Error::NotGrokExport`] when remaining files are
 /// Telegram, markdown, or another known shape. Uninferable nested paths
-/// (session JSONL) are skipped so walk order does not fail the dump.
+/// (story-card JSON arrays, character TOML) are skipped so walk order does
+/// not fail the dump.
 fn infer_ingest_scope_from_discovered(
     input: &Path,
     home: &Path,
@@ -2137,10 +2151,11 @@ fn infer_ingest_scope_from_discovered(
 ///
 /// `-o` is applied by the CLI before this function. `--service` and `--account`
 /// override inferred values. Omitted flags infer from input shape (Grok dump,
-/// Telegram `result.json`, Obsidian, session_docs sqlite, agent reports,
-/// markdown). Session JSONL, story-card JSON arrays, and character TOML still
-/// need those flags or `-o`. Home scan does not use this function; it infers
-/// per source. Home scan does not treat a random JSON array as story cards.
+/// Telegram `result.json`, Obsidian, session_docs sqlite, grok-oss session
+/// JSONL, agent reports, markdown). Story-card JSON arrays and character TOML
+/// still need those flags or `-o`. Home scan does not use this function; it
+/// infers per source. Home scan does not treat a random JSON array as story
+/// cards.
 pub fn resolve_ingest_archive(
     home: &Path,
     service: Option<&str>,

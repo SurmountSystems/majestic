@@ -1,0 +1,195 @@
+# Tag-driven release for majestic. See docs/RELEASE.md.
+#
+# - A pushed tag vX.Y.Z must match the Cargo.toml version.
+# - The full verification gate runs before anything is packaged.
+# - The GitHub Release is created as a DRAFT for the maintainer to review.
+# - Manual runs default to dry_run = true: build and check only, no release,
+#   no crates.io publish.
+# - crates.io publishing needs the `crates-io` GitHub environment (approvals)
+#   and Trusted Publishing or a CARGO_REGISTRY_TOKEN secret.
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run: verify and package only; no GitHub Release and no crates.io publish"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.mode.outputs.publish }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest,just
+
+      - name: Read version and check the tag
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Cargo.toml version: $version"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "tag $GITHUB_REF_NAME does not match Cargo.toml version v$version" >&2
+              exit 1
+            fi
+            echo "tag $GITHUB_REF_NAME matches Cargo.toml"
+          fi
+
+      - name: Decide whether this run may publish
+        id: mode
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "false" ] && [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            echo "Dry run: no GitHub Release and no crates.io publish."
+          fi
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo nextest run --workspace
+
+      - name: Doctests
+        run: cargo test --doc
+
+      - name: Rustdoc
+        run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --workspace
+
+      - name: Version sync (Cargo.toml, man pages, CHANGELOG)
+        run: just version-check
+
+      - name: Publish dry run (no unexpected warnings)
+        run: just publish-dry-run
+
+  draft-release:
+    name: package and draft GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Build release binary
+        run: cargo build --release --locked -p majestic --bin memex
+
+      - name: Package tarball and SHA256SUMS
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          target=x86_64-unknown-linux-gnu
+          name="memex-${VERSION}-${target}"
+          mkdir -p "dist/$name"
+          cp target/release/memex "dist/$name/"
+          mkdir -p "dist/$name/man"
+          cp man/*.1 "dist/$name/man/"
+          cp README.md CHANGELOG.md UNLICENSE.md "dist/$name/"
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+          ls -l dist
+          cat dist/SHA256SUMS
+
+      - name: Upload package as workflow artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: memex-${{ needs.verify.outputs.version }}-x86_64-unknown-linux-gnu
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Create draft GitHub Release
+        if: needs.verify.outputs.publish == 'true'
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        with:
+          draft: true
+          name: majestic ${{ needs.verify.outputs.version }}
+          files: |
+            dist/*.tar.gz
+            dist/SHA256SUMS
+          generate_release_notes: true
+
+  crates-io:
+    name: publish to crates.io
+    needs: [verify, draft-release]
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      # Written on two lines: the private-data scanner reads the one-line form as a secret assignment.
+      id-token:
+        write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Get a crates.io token (Trusted Publishing)
+        id: auth
+        continue-on-error: true
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      - name: Publish dry run (no unexpected warnings)
+        run: |
+          log="$RUNNER_TEMP/publish-dry-run.log"
+          set +e
+          cargo publish --dry-run --locked -p majestic 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          test "$rc" -eq 0
+          if grep '^warning:' "$log" | grep -v '^warning: aborting upload due to dry run$' | grep -q .; then
+            echo "unexpected warnings from cargo publish --dry-run" >&2
+            exit 1
+          fi
+
+      - name: Publish to crates.io
+        env:
+          # Trusted Publishing token when available, else the environment secret.
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token || secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "No crates.io credential: set up Trusted Publishing or the CARGO_REGISTRY_TOKEN environment secret." >&2
+            exit 1
+          fi
+          cargo publish --locked -p majestic

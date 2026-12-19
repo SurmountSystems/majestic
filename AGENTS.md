@@ -28,7 +28,9 @@ This crate archives official xAI Grok account export JSON into mmap-friendly
 `memex` and `memex-cli` binaries; that is why this **crate** is named majestic,
 not why the **data directory** would move. The installed command is `memex`.
 
-`memex ingest` with no paths scans `$HOME` for known export shapes only (official
+`memex ingest` needs one or more paths. A bare `memex ingest` is an error that
+names `memex update` and `--scan-home`. The old whole-`$HOME` scan is
+`memex ingest --scan-home`. That scan looks for known export shapes only (official
 Grok `prod-grok-backend.json`, ChatGPT `conversations-*.json` plus `user.json`
 as a dir or zip, Facebook DYI `facebook-*.zip` and `your_facebook_activity/`
 trees, X account archives (`data/account.js` plus `data/tweet.js` or
@@ -58,7 +60,7 @@ or `personal_information` plus `chats.list`) infers `social/telegram` and
 that contains `.obsidian/` infers `notes/obsidian` and the vault directory name
 (spaces allowed). A sqlite file named `session_search.sqlite`, or any sqlite
 file with a `session_docs` table, infers `agents/grok-oss` and the process
-`$USER`. A directory ending in `.agents/reports` infers `agents/reports` and
+`$USER`. A grok-oss session directory that contains `chat_history.jsonl`, or that file itself, infers the same service and account. A directory ending in `.agents/reports` infers `agents/reports` and
 `$USER`. A ChatGPT export (`conversations-*.json` plus `user.json`, unzipped or
 zip) infers `agents/chatgpt` and `$USER`. A Facebook DYI zip or dir whose paths
 include `your_facebook_activity/` or `your_instagram_activity/` infers `social/meta` and the `{account}` in
@@ -70,9 +72,9 @@ Duplicate zip bytes in a home-scan group
 are skipped (same size, then full-file hash). A markdown tree with no `.obsidian/`
 infers `notes/markdown` and the directory name. `--service` and `--account`
 override on explicit paths. `-o`
-still wins on explicit paths. Session JSONL, story-card JSON arrays, and character TOML still need those flags or `-o`. Home scan does not treat a random JSON array as story cards. Do
+still wins on explicit paths. Story-card JSON arrays and character TOML still need those flags or `-o`. Home scan does not treat a random JSON array as story cards. Do
 not ingest `~/.grok/grok_oss.db` (usage tables, not chats). `memex search PATTERN` with no `--service`, no
-`--account`, and no archive path is a systemwide search: every `*.majestic` under
+`--account`, and no archive path is case insensitive by default and is a systemwide search: every `*.majestic` under
 `$HOME/memex`, plus leftover `*.archive` when there is no sibling
 same-stem `.majestic`. It does not walk `$HOME` for live export dumps. Ingest
 owns discovery. Search uses PCRE2 (grep-pcre2, same engine as
@@ -115,7 +117,7 @@ the packed start offset. After uniqueness, identical packed bodies print once.
 Each snippet group lists every place that body appeared: archive path,
 conversation id, and field. Two conversation ids or two archives with the same
 sentence are one snippet and two occurrence rows. Two different bodies stay two
-snippet blocks. Default print cap is 100 snippet groups (`search.max_count`,
+snippet blocks. Default print cap is 25 snippet groups (`search.max_count`,
 `--max-count`; `0` means no cap). It does not spawn `rg`. `--service` and `--account`
 together, or an explicit archive path, still search one file and do not scan home.
 Stats still need those flags or an
@@ -141,8 +143,8 @@ Do not print secret values in tests, comments, or agent reports. Auth and billin
 
 Pure Rust. No Python. No new agent-authored Python or shell glue.
 
-Rust is pinned at 1.98.0 in `rust-toolchain.toml` (components rustfmt, clippy,
-rust-src) and as `rust-version = "1.98"` in `Cargo.toml`. `flake.nix` is a
+Rust is pinned at 1.100.1 in `rust-toolchain.toml` (components rustfmt, clippy,
+rust-src) and as `rust-version = "1.100"` in `Cargo.toml`. `flake.nix` is a
 small fenix+crane flake: nixpkgs `nixos-unstable`, fenix (follows nixpkgs),
 and crane. `packages.default` is the `memex` binary. `nix develop` has the
 toolchain, just, cargo-nextest, pkg-config, sqlite, and pcre2. Keep `flake.lock`
@@ -241,14 +243,14 @@ Override the terminal with `MEMEX_LOG` or `RUST_LOG`. If those are unset, `[log]
 
 Agents MUST document memex search patterns with this table. Do not write "case fold", "caseless", or "caseful". Say **case insensitive**.
 
-Search uses mmap text, grep-searcher, and grep-pcre2 only. Patterns are PCRE2. There is no PCRE1 and no rust-regex fallback. `-i` is case insensitive. `-w` is whole word. `-F` is a phrase or literal. `|` is OR. AND any order uses lookaheads on one packed span (one title or one message). AND is both words in that span, not anywhere in the archive.
+Search uses mmap text, grep-searcher, and grep-pcre2 only. Patterns are PCRE2. There is no PCRE1 and no rust-regex fallback. Search is case insensitive by default. `-c` / `--case-sensitive` matches exact letter case. `-i` is still accepted. `-w` is whole word. `-F` is a phrase or literal. `|` is OR. AND any order uses lookaheads on one packed span (one title or one message). AND is both words in that span, not anywhere in the archive.
 
 | Want | Pattern |
 | --- | --- |
 | OR | `lizard\|catfooding` |
 | AND, any order | `(?=.*lizard)(?=.*the)` |
 | Phrase | `'hello world'` or `-F 'hello world'` |
-| Case insensitive | `-i` |
+| Case insensitive | default; `-c` / `--case-sensitive` for exact case |
 | Whole word | `-w` |
 
 CLI: `memex search PATTERN`. `memex search --help` prints this table. Manual pages: `man -l man/memex.1` or `just man` then `man memex`.
@@ -263,9 +265,9 @@ Red then green is still the contract: write the failing test for the named behav
 
 1. Schema and scaffold: crate, known types, leftover map, synthetic lossless tests.
 2. Ingest and archive: stream export JSON, write `.majestic`, mmap open with rkyv bytecheck.
-3. Search CLI: PCRE2 (`grep-pcre2`, same engine as `rg -P`) on each packed span of the mmap UTF-8 text blob after query compile. Case sensitive unless `-i` (case insensitive, Unicode). A pattern that is not slash-wrapped is a human query. `/regex/flags` is PCRE2. Document patterns with the Search patterns table in this file (OR `lizard OR catfooding`, AND any order `lizard AND the` in the same title or the same message, phrase `"hello world"` or `-F 'hello world'`, case insensitive `-i` or `/Catfooding/i`, whole word `-w`). No `--rust-regex`. MCP/ACP have no pcre2 flag. Do not spawn `rg`. Ingest reads grok-oss `chat_history.jsonl` as chat turns. Other session `*.jsonl` stays leftover JSON on the export. Markdown files, Obsidian notes (skip `.obsidian/`), agent reports, and `session_docs` sqlite rows become the same conversation records. Unknown keys and YAML frontmatter stay in leftover maps. YAML front matter does not eat the body after the closing `---`. Story-card JSON arrays and `characters/{id}.toml` need `--service` and `--account` (playthrough archives use `--service eridu/<campaign-id> --account <playthrough-id>`). Home scan does not treat a random JSON array as story cards.
+3. Search CLI: PCRE2 (`grep-pcre2`, same engine as `rg -P`) on each packed span of the mmap UTF-8 text blob after query compile. Case insensitive by default (Unicode); `-c` / `--case-sensitive` turns it off. `-i` is still accepted. A pattern that is not slash-wrapped is a human query. `/regex/flags` is PCRE2. Document patterns with the Search patterns table in this file (OR `lizard OR catfooding`, AND any order `lizard AND the` in the same title or the same message, phrase `"hello world"` or `-F 'hello world'`, case insensitive by default or `/Catfooding/i`, whole word `-w`). No `--rust-regex`. MCP/ACP have no pcre2 flag. Do not spawn `rg`. Ingest reads grok-oss `chat_history.jsonl` as chat turns. Other session `*.jsonl` stays leftover JSON on the export. Markdown files, Obsidian notes (skip `.obsidian/`), agent reports, and `session_docs` sqlite rows become the same conversation records. Unknown keys and YAML frontmatter stay in leftover maps. YAML front matter does not eat the body after the closing `---`. Story-card JSON arrays and `characters/{id}.toml` need `--service` and `--account` (playthrough archives use `--service eridu/<campaign-id> --account <playthrough-id>`). Home scan does not treat a random JSON array as story cards.
 
-`memex search PATTERN` (no `--service`, no `--account`, no archive path) is case-sensitive and is a systemwide search: every `*.majestic` under `$HOME/memex`, plus leftover `*.archive` when there is no sibling same-stem `.majestic`. A systemwide search lists paths, maps all listed archives and holds those maps, compiles PCRE2 once, clones the matcher per worker, then runs PCRE2 on each packed span of already-mapped text with `min(file count, available parallelism)` workers. Status on stderr is `searching N archives` then `searching k/N path` and a running unique-hit count. `--format human` (default), `json`, or `toon` writes the report on stdout. It does not walk `$HOME` for live export dumps. Ingest owns discovery. It does not mmap `.zst`. Hits are unique (conversation id, field, and the entire packed span text, not the snippet window and not the packed start offset). After uniqueness, identical packed bodies print once. Each snippet group lists every place that body appeared: archive path, conversation id, and field. Two conversation ids or two archives with the same sentence are one snippet and two occurrence rows. Two different bodies stay two snippet blocks. Many PCRE2 matches in one packed message print once. Default print cap is 100 snippet groups (`--max-count`). `memex search --service agents/grok --account <xUsername> PATTERN` reads only `$HOME/memex/agents/grok/<xUsername>.majestic`. An explicit archive path also searches one file. Scoped search does not also scan home. Search and stats do not infer from an export dir. Stats still error if both scoped flags and an archive path are omitted. `memex search -i PATTERN` is case insensitive (Unicode). A pattern that is not slash-wrapped is a human query. `/regex/flags` is PCRE2. `-F` is a phrase or literal. `-w` is whole word. Without `-w`, a match may sit inside a stored word. AND any order is `lizard AND the`, and both words must sit in the same title or the same message. It does not spawn `rg`. Unreadable or corrupt archives are skipped with a warning; no archives prints that no archives were found.
+`memex search PATTERN` (no `--service`, no `--account`, no archive path) is case insensitive by default and is a systemwide search: every `*.majestic` under `$HOME/memex`, plus leftover `*.archive` when there is no sibling same-stem `.majestic`. A systemwide search lists paths, maps all listed archives and holds those maps, compiles PCRE2 once, clones the matcher per worker, then runs PCRE2 on each packed span of already-mapped text with `min(file count, available parallelism)` workers. Status on stderr is `searching N archives` then `searching k/N path` and a running unique-hit count. `--format human` (default), `json`, or `toon` writes the report on stdout. It does not walk `$HOME` for live export dumps. Ingest owns discovery. It does not mmap `.zst`. Hits are unique (conversation id, field, and the entire packed span text, not the snippet window and not the packed start offset). After uniqueness, identical packed bodies print once. Each snippet group lists every place that body appeared: archive path, conversation id, and field. Two conversation ids or two archives with the same sentence are one snippet and two occurrence rows. Two different bodies stay two snippet blocks. Many PCRE2 matches in one packed message print once. Default print cap is 25 snippet groups (`search.max_count`, `--max-count`; `0` means no cap). `memex search --service agents/grok --account <xUsername> PATTERN` reads only `$HOME/memex/agents/grok/<xUsername>.majestic`. An explicit archive path also searches one file. Scoped search does not also scan home. Search and stats do not infer from an export dir. Stats still error if both scoped flags and an archive path are omitted. `memex search -c PATTERN` / `--case-sensitive` matches exact letter case. `-i` is still accepted. A pattern that is not slash-wrapped is a human query. `/regex/flags` is PCRE2. `-F` is a phrase or literal. `-w` is whole word. Without `-w`, a match may sit inside a stored word. AND any order is `lizard AND the`, and both words must sit in the same title or the same message. It does not spawn `rg`. Unreadable or corrupt archives are skipped with a warning; no archives prints that no archives were found.
 
 Do not `git add`, `git commit`, or `git init` unless the operator explicitly asks. Do not publish to crates.io unless the operator asks.
 

@@ -27,10 +27,10 @@ skip_directories = []
 skip_system_trash = true
 
 [search]
-ignore_case = false
+ignore_case = true
 fixed_strings = false
 word_regexp = false
-max_count = 100
+max_count = 25
 format = "human"
 # archive = "~/memex/agents/grok/example.majestic"
 

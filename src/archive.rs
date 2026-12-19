@@ -12,7 +12,7 @@
 //! - text: UTF-8 searchable strings built at ingest
 //! - spans: 32-byte records `(text_off, len, record_kind, record_index, field_id)`
 //! - tries: two mmap FST maps plus packed posting lists (see [`crate::trie`])
-//! - bao: after tries, a tiny prefix (root [32], blob_len u64, outboard_len u64),
+//! - bao: after tries, a tiny prefix (root [32 bytes], blob_len u64, outboard_len u64),
 //!   then concatenated canonical conversation bytes and uploaded file bodies,
 //!   then one BaoTree outboard. The 81-byte header cannot hold another region
 //!   pair. Format generation is magic byte `0x01`. `VERSION` is 1 (64-bit rkyv

@@ -301,6 +301,9 @@ fn write_rpc_document<W: Write>(
     Ok(())
 }
 
+/// Same text as CLI bare `memex ingest` (`BARE_INGEST_HELP` in `src/main.rs`).
+const BARE_INGEST_HELP: &str = "memex ingest needs one or more paths. To refresh every known source (X, Signal, Telegram, Meta, Grok, ChatGPT, Obsidian vaults, agent reports, grok-oss sessions) run `memex update` (see what it would do with `memex update --dry-run`). The old whole-$HOME scan is `memex ingest --scan-home`.";
+
 /// Dispatch a local function by name.
 ///
 /// `search` with no service, account, or archive path searches every archive
@@ -308,7 +311,8 @@ fn write_rpc_document<W: Write>(
 /// `ingest` with no service, account, or output infers
 /// from input shape (Grok dump, ChatGPT zip/dir, Facebook DYI, X account
 /// archive, Telegram result.json, Obsidian, sqlite, reports, markdown).
-/// Empty `inputs` scans `ctx.home` for known export shapes.
+/// Empty `inputs` is [`Error::InvalidParams`] with the CLI bare-ingest help
+/// (names `memex update` and `--scan-home`). Do not scan `ctx.home`.
 pub fn call_local(ctx: &RpcContext, method: &str, params: &Value) -> Result<Value, Error> {
     let empty = Value::Object(serde_json::Map::new());
     let params = match params {
@@ -339,7 +343,7 @@ fn list_archives_rpc(ctx: &RpcContext) -> Result<Value, Error> {
 fn search_rpc(ctx: &RpcContext, params: &Value) -> Result<Value, Error> {
     let pattern = req_str(params, "pattern")?;
     let flags = SearchFlags {
-        ignore_case: opt_bool(params, "ignore_case")?.unwrap_or(false),
+        ignore_case: opt_bool(params, "ignore_case")?.unwrap_or(ctx.config.search.ignore_case),
         fixed_strings: opt_bool(params, "fixed_strings")?.unwrap_or(false),
         word_regexp: opt_bool(params, "word_regexp")?.unwrap_or(false),
     };
@@ -374,6 +378,9 @@ fn stats_rpc(ctx: &RpcContext, params: &Value) -> Result<Value, Error> {
 
 fn ingest_rpc(ctx: &RpcContext, params: &Value) -> Result<Value, Error> {
     let inputs = opt_paths(params, "inputs")?;
+    if inputs.is_empty() {
+        return Err(Error::InvalidParams(BARE_INGEST_HELP.into()));
+    }
     let service = opt_str(params, "service")?;
     let account = opt_str(params, "account")?;
     let output = opt_str(params, "output")?.map(PathBuf::from);

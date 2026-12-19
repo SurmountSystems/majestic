@@ -28,7 +28,7 @@ use crate::schema::{ConversationItem, ResponseItem};
 /// 1024-byte blocks, matching a BLAKE3 chunk.
 pub const BLOCK_SIZE: BlockSize = BlockSize::ZERO;
 
-/// Tiny bao prefix: root [32], blob_len u64, outboard_len u64.
+/// Tiny bao prefix: root [32 bytes], blob_len u64, outboard_len u64.
 pub const BAO_PREFIX_LEN: usize = 48;
 
 /// BaoTree root length (32 bytes). Asset identity uses this digest as a

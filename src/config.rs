@@ -82,7 +82,7 @@ pub struct Config {
 /// Home scan depth and directory skip lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanConfig {
-    /// Directory levels below `$HOME` for `memex ingest` with no paths.
+    /// Directory levels below `$HOME` for `memex ingest --scan-home`.
     #[serde(default = "default_home_scan_max_depth")]
     pub home_scan_max_depth: u32,
     /// Extra paths to skip (prefix or consecutive path-component match).
@@ -118,13 +118,14 @@ pub struct SearchConfig {
     pub format: SearchFormat,
 }
 
-/// Durable `memex ingest` paths. Empty `inputs` means home scan.
+/// Durable `memex ingest` paths. Empty `inputs` is not a home scan.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IngestConfig {
-    /// Output archive (`-o`). `None` means infer or home scan.
+    /// Output archive (`-o`). `None` means infer from explicit input shape.
+    /// `-o` with `--scan-home` is an error.
     #[serde(default)]
     pub output: Option<PathBuf>,
-    /// Input dumps. Empty means scan `$HOME`.
+    /// Input dumps. Empty is an error that names `memex update` and `--scan-home`.
     #[serde(default)]
     pub inputs: Vec<PathBuf>,
 }

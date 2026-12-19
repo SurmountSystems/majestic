@@ -10,11 +10,58 @@ use majestic::{
     search_query, validation_stamp_path,
 };
 
-fn scratch(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("majestic-perf-{label}-{}", std::process::id()));
+/// A temporary directory removed when the guard drops (also on panic), so
+/// repeated runs do not fill the temp filesystem.
+struct Scratch {
+    /// Removed on drop.
+    root: PathBuf,
+    /// Path handed to the test (the root itself or a directory inside it).
+    path: PathBuf,
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = PathBuf;
+
+    fn deref(&self) -> &PathBuf {
+        &self.path
+    }
+}
+
+impl AsRef<std::path::Path> for Scratch {
+    fn as_ref(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn scratch(label: &str) -> Scratch {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let unique = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "majestic-perf-{label}-{}-{unique}",
+        std::process::id()
+    ));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("scratch dir");
-    dir
+    Scratch {
+        root: dir.clone(),
+        path: dir,
+    }
+}
+
+impl Scratch {
+    /// Point the exposed path at a directory inside the scratch root.
+    fn with_path(mut self, path: PathBuf) -> Scratch {
+        Scratch {
+            root: std::mem::take(&mut self.root),
+            path,
+        }
+    }
 }
 
 fn insensitive() -> SearchFlags {
@@ -26,7 +73,7 @@ fn insensitive() -> SearchFlags {
 
 /// 8,000 notes is more than 16,384 spans (title, summary, body each), so the
 /// scan runs as several parallel chunks.
-fn big_archive() -> (PathBuf, Archive) {
+fn big_archive() -> (Scratch, Archive) {
     let dir = scratch("big");
     let notes = dir.join("notes");
     fs::create_dir_all(&notes).expect("notes dir");
@@ -47,7 +94,7 @@ fn big_archive() -> (PathBuf, Archive) {
     let out = dir.join("big.majestic");
     ingest(&out, &[notes]).expect("ingest notes");
     let archive = Archive::open(&out).expect("open");
-    (out, archive)
+    (dir.with_path(out), archive)
 }
 
 #[test]
@@ -128,7 +175,7 @@ fn open_for_search_skips_the_payload_check_but_root_still_validates() {
 
 /// A memex dir with one archive big enough for parallel span chunks and
 /// several small ones, so archive jobs and chunks both run in parallel.
-fn memex_with_many_archives() -> PathBuf {
+fn memex_with_many_archives() -> Scratch {
     let dir = scratch("many");
     let memex = dir.join("memex");
     let big_notes = dir.join("big-notes");
@@ -172,7 +219,7 @@ fn memex_with_many_archives() -> PathBuf {
     .expect("k");
     fs::write(
         unicode.join("s.md"),
-        "# Long s\n\n\u{017F}tarpops archaic spelling\n",
+        "# Long s\n\n\u{017F}procket archaic spelling\n",
     )
     .expect("s");
     fs::write(
@@ -181,7 +228,228 @@ fn memex_with_many_archives() -> PathBuf {
     )
     .expect("c");
     ingest(memex.join("notes/obsidian/Unicode.majestic"), &[unicode]).expect("ingest unicode");
-    memex
+    dir.with_path(memex)
+}
+
+fn group_hit_count(groups: &[majestic::SearchGroup]) -> usize {
+    groups.iter().map(|group| group.hits.len()).sum()
+}
+
+fn sorted_span_texts(groups: &[majestic::SearchGroup]) -> Vec<String> {
+    let mut texts: Vec<String> = groups
+        .iter()
+        .flat_map(|group| group.hits.iter().map(|hit| hit.span_text.clone()))
+        .collect();
+    texts.sort();
+    texts
+}
+
+fn sorted_unique_titles(groups: &[majestic::SearchGroup]) -> Vec<String> {
+    let mut titles: Vec<String> = groups
+        .iter()
+        .flat_map(|group| group.hits.iter().filter_map(|hit| hit.title.clone()))
+        .collect();
+    titles.sort();
+    titles.dedup();
+    titles
+}
+
+fn hyperdrive_gizmo_note_indexes() -> impl Iterator<Item = usize> {
+    (0..7_000).filter(|index| index % 700 == 3)
+}
+
+fn hyperdrive_gizmo_phrase_bodies() -> Vec<String> {
+    let mut bodies: Vec<String> = hyperdrive_gizmo_note_indexes()
+        .map(|index| {
+            format!(
+                "# Note {index}\n\nfiller line {index} about lizards\nHyperdrive and the gizmo share this line\n"
+            )
+        })
+        .collect();
+    bodies.sort();
+    bodies
+}
+
+fn hyperdrive_gizmo_titles() -> Vec<String> {
+    let mut titles: Vec<String> = hyperdrive_gizmo_note_indexes()
+        .map(|index| format!("Note {index}"))
+        .collect();
+    for vault in 0..6 {
+        for note in 0..20 {
+            if note % 7 == vault % 7 {
+                titles.push(format!("Small {vault}-{note}"));
+            }
+        }
+    }
+    titles.sort();
+    titles
+}
+
+fn decimal_has_triple_repeat(index: usize) -> bool {
+    let digits = index.to_string().into_bytes();
+    digits
+        .windows(3)
+        .any(|window| window[0] == window[1] && window[1] == window[2])
+}
+
+#[test]
+fn long_phrase_search_matches_serial_expectation_and_is_fast() {
+    majestic::logging::init();
+    let memex = memex_with_many_archives();
+    let phrase = "Hyperdrive and the gizmo";
+    let literal = SearchFlags {
+        fixed_strings: true,
+        ..insensitive()
+    };
+    let started = Instant::now();
+    let serial =
+        search_all_archives_with_threads(&memex, phrase, literal, 1).expect("serial -F phrase");
+    let parallel =
+        search_all_archives_with_threads(&memex, phrase, literal, 8).expect("parallel -F phrase");
+    let slash_serial =
+        search_all_archives_with_threads(&memex, "/Hyperdrive and the gizmo/", insensitive(), 1)
+            .expect("serial slash phrase");
+    let slash_parallel =
+        search_all_archives_with_threads(&memex, "/Hyperdrive and the gizmo/", insensitive(), 8)
+            .expect("parallel slash phrase");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        serial, parallel,
+        "-F phrase: 8 threads must match the serial search exactly"
+    );
+    assert_eq!(
+        slash_serial, slash_parallel,
+        "slash-wrapped phrase: 8 threads must match the serial search exactly"
+    );
+    let expected_bodies = hyperdrive_gizmo_phrase_bodies();
+    let mut expected_titles: Vec<String> = hyperdrive_gizmo_note_indexes()
+        .map(|index| format!("Note {index}"))
+        .collect();
+    expected_titles.sort();
+    assert_eq!(group_hit_count(&serial), 10, "got {serial:?}");
+    assert_eq!(sorted_span_texts(&serial), expected_bodies);
+    assert_eq!(sorted_unique_titles(&serial), expected_titles);
+    assert_eq!(group_hit_count(&slash_serial), 10, "got {slash_serial:?}");
+    assert_eq!(sorted_span_texts(&slash_serial), expected_bodies);
+    assert_eq!(sorted_unique_titles(&slash_serial), expected_titles);
+    for hit in serial.iter().flat_map(|group| group.hits.iter()) {
+        assert_eq!(hit.field, "message");
+        assert!(
+            hit.span_text
+                .contains("Hyperdrive and the gizmo share this line"),
+            "packed body must be the phrase line: {}",
+            hit.span_text
+        );
+    }
+    assert!(
+        elapsed.as_secs() < 30,
+        "searching many archives for a long phrase took {elapsed:?}"
+    );
+}
+
+#[test]
+fn multi_term_and_or_search_matches_serial_expectation_and_is_fast() {
+    majestic::logging::init();
+    let memex = memex_with_many_archives();
+    let query = "gizmo AND HyperDrive OR kelvin";
+    let started = Instant::now();
+    let serial =
+        search_all_archives_with_threads(&memex, query, insensitive(), 1).expect("serial AND/OR");
+    let parallel =
+        search_all_archives_with_threads(&memex, query, insensitive(), 8).expect("parallel AND/OR");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        serial, parallel,
+        "AND/OR: 8 threads must match the serial search exactly"
+    );
+    assert_eq!(group_hit_count(&serial), 30, "got {serial:?}");
+    let mut expected_titles = hyperdrive_gizmo_titles();
+    expected_titles.push("Kelvin".to_owned());
+    expected_titles.sort();
+    assert_eq!(sorted_unique_titles(&serial), expected_titles);
+    let kelvin_hits: Vec<_> = serial
+        .iter()
+        .flat_map(|group| group.hits.iter())
+        .filter(|hit| hit.title.as_deref() == Some("Kelvin"))
+        .collect();
+    assert_eq!(kelvin_hits.len(), 2, "title and message: {kelvin_hits:?}");
+    assert!(
+        kelvin_hits
+            .iter()
+            .any(|hit| hit.span_text.contains('\u{212A}')),
+        "OR kelvin must hit the KELVIN SIGN spelling: {kelvin_hits:?}"
+    );
+    assert!(
+        elapsed.as_secs() < 30,
+        "searching many archives for AND/OR took {elapsed:?}; the AND must be anchored"
+    );
+}
+
+#[test]
+fn complex_pcre_search_matches_serial_expectation_and_is_fast() {
+    majestic::logging::init();
+    let memex = memex_with_many_archives();
+    let started = Instant::now();
+    let lookbehind_serial =
+        search_all_archives_with_threads(&memex, "/(?<=vault )3/", insensitive(), 1)
+            .expect("serial lookbehind");
+    let lookbehind_parallel =
+        search_all_archives_with_threads(&memex, "/(?<=vault )3/", insensitive(), 8)
+            .expect("parallel lookbehind");
+    let backref_serial = search_all_archives_with_threads(&memex, r"/(\w)\1{2}/", insensitive(), 1)
+        .expect("serial backreference");
+    let backref_parallel =
+        search_all_archives_with_threads(&memex, r"/(\w)\1{2}/", insensitive(), 8)
+            .expect("parallel backreference");
+    let bounded_serial =
+        search_all_archives_with_threads(&memex, "/.{0,40}gizmo/", insensitive(), 1)
+            .expect("serial bounded");
+    let bounded_parallel =
+        search_all_archives_with_threads(&memex, "/.{0,40}gizmo/", insensitive(), 8)
+            .expect("parallel bounded");
+    let elapsed = started.elapsed();
+    assert_eq!(
+        lookbehind_serial, lookbehind_parallel,
+        "lookbehind: 8 threads must match the serial search exactly"
+    );
+    assert_eq!(
+        backref_serial, backref_parallel,
+        "backreference: 8 threads must match the serial search exactly"
+    );
+    assert_eq!(
+        bounded_serial, bounded_parallel,
+        "bounded: 8 threads must match the serial search exactly"
+    );
+    assert_eq!(
+        group_hit_count(&lookbehind_serial),
+        20,
+        "got {lookbehind_serial:?}"
+    );
+    let mut lookbehind_titles: Vec<String> =
+        (0..20).map(|note| format!("Small 3-{note}")).collect();
+    lookbehind_titles.sort();
+    assert_eq!(sorted_unique_titles(&lookbehind_serial), lookbehind_titles);
+    let expected_triples = (0..7_000)
+        .filter(|index| decimal_has_triple_repeat(*index))
+        .count();
+    assert_eq!(
+        group_hit_count(&backref_serial),
+        expected_triples * 2,
+        "title and message per Note with a triple digit run, expected {expected_triples} notes; got {backref_serial:?}"
+    );
+    assert_eq!(
+        group_hit_count(&bounded_serial),
+        28,
+        "got {bounded_serial:?}"
+    );
+    assert_eq!(
+        sorted_unique_titles(&bounded_serial),
+        hyperdrive_gizmo_titles()
+    );
+    assert!(
+        elapsed.as_secs() < 30,
+        "complex PCRE over many archives took {elapsed:?}"
+    );
 }
 
 #[test]
@@ -201,7 +469,7 @@ fn simd_prefilter_never_changes_results() {
         ("\"vault 3\" AND hyperdrive", insensitive()),
         ("Hyperdrive and", fixed),
         ("Hyperdrive", exact),
-        ("/star.ops/i", insensitive()),
+        ("/spr.cket/i", insensitive()),
         ("/(hyperdrive|kelvin|lizards)/", insensitive()),
         ("/\\bgiz\\w+/", insensitive()),
         ("/Hyperdrive and the/", exact),

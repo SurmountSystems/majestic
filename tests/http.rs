@@ -1,8 +1,11 @@
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
+use majestic::ingest::ingest;
 use majestic::rpc::RpcContext;
+use majestic::scoped_archive_path;
 use majestic::serve::{self, DEFAULT_BIND};
 use majestic::{WireFormat, encode_rpc, parse_rpc_value};
 use serde_json::{Value, json};
@@ -173,4 +176,149 @@ async fn http_mcp_post_accepts_toon_and_responds_toon() {
         names.contains(&"search"),
         "TOON tools/list must include search, got {names:?}"
     );
+}
+
+fn test_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("majestic-{name}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn write_lower_case_export(dir: &Path) -> PathBuf {
+    let export = dir.join("lower.json");
+    fs::write(
+        &export,
+        r#"{"conversations":[{"conversation":{"id":"lower-1","title":"lower archive"},"responses":[{"response":{"_id":"r-0","conversation_id":"lower-1","message":"catfooding the lower-case archive.","sender":"assistant"}}]}],"media_posts":[],"projects":[],"tasks":[]}"#,
+    )
+    .expect("write lower-case export");
+    export
+}
+
+async fn post_mcp_json(ctx: RpcContext, body: Value) -> Value {
+    let app = serve::router(ctx);
+    let response = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .expect("JSON request"),
+        )
+        .await
+        .expect("router");
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect("response body");
+    serde_json::from_slice(&bytes).expect("JSON body")
+}
+
+#[tokio::test]
+async fn http_ingest_without_inputs_errors_like_cli_bare_ingest() {
+    let home = test_dir("http-ingest-empty");
+    assert!(
+        !home.starts_with(operator_memex()),
+        "tests must not ingest into the operator memex directory"
+    );
+    for arguments in [json!({}), json!({ "inputs": [] })] {
+        let body = post_mcp_json(
+            RpcContext::new(&home),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ingest",
+                    "arguments": arguments
+                }
+            }),
+        )
+        .await;
+        assert!(
+            body.get("error").is_none(),
+            "MCP tools/call is JSON-RPC success with isError, got {body}"
+        );
+        let result = &body["result"];
+        assert_eq!(
+            result.get("isError"),
+            Some(&json!(true)),
+            "empty HTTP ingest must be a tool error, got {result}"
+        );
+        let text = result["content"][0]["text"]
+            .as_str()
+            .expect("MCP tool error text");
+        assert!(
+            text.contains("memex update"),
+            "empty HTTP ingest must name memex update, got {text}"
+        );
+        assert!(
+            text.contains("--scan-home"),
+            "empty HTTP ingest must name --scan-home, got {text}"
+        );
+    }
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[tokio::test]
+async fn http_search_omitted_ignore_case_follows_config_default_true() {
+    let home = test_dir("http-search-ignore-case-default");
+    assert!(
+        !home.starts_with(operator_memex()),
+        "tests must not ingest into the operator memex directory"
+    );
+    let grok =
+        scoped_archive_path(&home.join("memex"), "agents/grok", "fixture").expect("grok scope");
+    ingest(&grok, &[write_lower_case_export(&home)]).expect("ingest lower-case archive");
+    let ctx = RpcContext::new(&home);
+    assert!(
+        ctx.config.search.ignore_case,
+        "crate defaults must ignore case"
+    );
+    let body = post_mcp_json(
+        ctx,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "search",
+                "arguments": {
+                    "pattern": "Catfooding"
+                }
+            }
+        }),
+    )
+    .await;
+    assert!(
+        body.get("error").is_none(),
+        "search must be JSON-RPC success, got {body}"
+    );
+    let result = &body["result"];
+    assert_ne!(
+        result.get("isError"),
+        Some(&json!(true)),
+        "search must succeed, got {result}"
+    );
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("MCP tool content text");
+    let payload: Value = serde_json::from_str(text).expect("search content is JSON");
+    let hits = payload["hits"].as_array().expect("hits array");
+    assert!(
+        !hits.is_empty(),
+        "omitted ignore_case must fold Catfooding onto catfooding, got {payload}"
+    );
+    for hit in hits {
+        assert!(
+            hit["snippet"]
+                .as_str()
+                .expect("snippet")
+                .contains("catfooding"),
+            "snippet must show the stored lower-case word, got {:?}",
+            hit["snippet"]
+        );
+    }
+    let _ = fs::remove_dir_all(&home);
 }

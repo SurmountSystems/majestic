@@ -20,6 +20,18 @@ fn fake_home(label: &str) -> PathBuf {
     home
 }
 
+fn process_user() -> String {
+    std::env::var("USER")
+        .ok()
+        .filter(|user| !user.is_empty())
+        .or_else(|| {
+            std::env::var("USERNAME")
+                .ok()
+                .filter(|user| !user.is_empty())
+        })
+        .expect("USER or USERNAME must be set for process-account inference")
+}
+
 fn write(path: &Path, body: &str) {
     fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
     fs::write(path, body).expect("write");
@@ -279,6 +291,49 @@ fn update_plans_ingests_then_reports_unchanged() {
     assert!(
         backups.join("social/signal/synthuser.majestic").is_file(),
         "archive copied before rewrite"
+    );
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn update_discovers_grok_oss_session_dir_on_dry_run() {
+    let home = fake_home("session-dir");
+    let config = Config::crate_defaults();
+    copy_dir(
+        &manifest().join("tests/fixtures/tiny-session"),
+        &home
+            .join(".grok")
+            .join("sessions")
+            .join("synthetic-session-1"),
+    );
+    let mut printed = Vec::new();
+    let dry = run_update(
+        &home,
+        &config,
+        &UpdateOptions {
+            dry_run: true,
+            ..UpdateOptions::default()
+        },
+        &mut printed,
+    )
+    .expect("dry run");
+    assert!(dry.reports.is_empty());
+    let text = String::from_utf8(printed).expect("utf8");
+    let account = process_user();
+    let archive = home
+        .join("memex")
+        .join("agents")
+        .join("grok-oss")
+        .join(format!("{account}.majestic"));
+    assert!(
+        !archive.exists(),
+        "dry run leaves archive missing, got {text}"
+    );
+    assert!(!home.join("memex").exists(), "dry run writes nothing");
+    assert!(text.contains("[dry run]"), "got {text}");
+    assert!(
+        text.contains(&format!("agents/grok-oss/{account}.majestic")),
+        "got {text}"
     );
     let _ = fs::remove_dir_all(&home);
 }
